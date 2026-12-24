@@ -10,14 +10,22 @@ const root=path.resolve(process.argv[2]||'illustrator');
 const title=readFileSync(path.join(root,'index.html'),'utf8').match(/<title>([^<]+)<\/title>/)[1];
 const dir=mkdtempSync(path.join(tmpdir(),'vc test-'));
 const destination=path.join(dir,"表紙 'A' 画板.vectorcraft");
+const photoDestination=path.join(dir,"写真 'A' 画板.pcraft");
 const ids={};
 function get(id) {return ids[id]??={nextElementSibling:{},parentElement:{},checked:true,querySelector(){return {}},setAttribute(){}}}
 get('outlines').checked=false;
 let restored=false;
+const photoCalls=[];
 const api={
-  choose(_opening,label){
+  choose(_opening,label,_overwrite,format){
     assert(label.endsWith(' · ImportExport-VectorCraft'));
-    return destination;
+    return format==='pcraft' ? photoDestination : destination;
+  },
+  convertPhotoCraft(opening,file,extensionRoot,separate){
+    assert.equal(file,photoDestination);
+    assert.equal(extensionRoot,root);
+    photoCalls.push({opening,separate});
+    return opening ? 'merged' : 'proof';
   },
   hasDocument(){return '1'},
   exportSVG(file,outlines,privateFile){
@@ -58,6 +66,20 @@ for(const name of ['layout.js','panel.js'])vm.runInContext(readFileSync(path.joi
       assert(restored,get('output').textContent);
       assert.equal(get('output').className,'');
       console.log(get('output').textContent);
+    }
+    if (!get('format-row').hidden) {
+      get('format').value='pcraft';
+      get('format').onchange();
+      assert(get('vector-options').hidden && !get('photo-options').hidden);
+      get('separate').checked=true;
+      await get('open').onclick();
+      assert.match(get('output').textContent,/画像を統合/);
+      await get('save').onclick();
+      assert.match(get('output').textContent,/非表示グループ/);
+      assert.deepEqual(photoCalls,[{opening:true,separate:true},{opening:false,separate:true}]);
+      get('format').value='vectorcraft';
+      get('format').onchange();
+      assert(!get('vector-options').hidden && get('photo-options').hidden);
     }
   }finally{rmSync(dir,{recursive:true,force:true})}
 })().catch(e=>{console.error(e);process.exitCode=1});

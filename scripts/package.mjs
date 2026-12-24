@@ -10,6 +10,8 @@ const arch=(win?'windows':'macos')+'-'+process.arch;
 const ext='target/extension-'+arch;
 const app='vectorcraft-illustrator'+(win?'.exe':'');
 const pluginName='ImportExport-VectorCraft';
+const photoName = 'ImportExport-PhotoCraft';
+const photoPackage = process.env.PHOTOCRAFT_PACKAGE_DIR || path.join('..', 'PhotoCraft', 'dist', win ? 'windows' : '', photoName);
 const zxp='dist/'+pluginName+'-'+arch+'.zxp';
 const sign=process.env.ZXP_SIGN_CMD||'target/tools/ZXPSignCmd'+(win?'.exe':'');
 const run=(c,args)=>execFileSync(c,args,{stdio:'inherit'});
@@ -24,6 +26,27 @@ if(!win){
   fs.chmodSync(ext+'/bin/'+app,0o755);
   run('codesign',['--force','--sign','-',ext+'/bin/'+app]);
   run('codesign',['--verify',ext+'/bin/'+app]);
+}
+if (process.env.PHOTOCRAFT_PACKAGE_DIR || fs.existsSync(photoPackage)) {
+  const photoDestination = path.join(ext, 'photocraft');
+  const module = photoName + (win ? '.dll' : '.bundle');
+  if (!win) {
+    const bundle = path.join(photoPackage, module);
+    run('codesign', ['--verify', '--deep', bundle]);
+    const cpu = process.arch === 'x64' ? 'x86_64' : process.arch;
+    for (const name of [photoName, 'pcraft-engine']) {
+      run('lipo', ['-verify_arch', cpu, path.join(bundle, 'Contents', 'MacOS', name)]);
+    }
+  }
+  fs.mkdirSync(photoDestination);
+  const files = [module, photoName + '.jsxinc', 'Notices'];
+  if (win) files.push('pcraft-engine.exe');
+  for (const file of files) {
+    fs.cpSync(path.join(photoPackage, file), path.join(photoDestination, file), {recursive: true});
+  }
+  console.log('Bundled PhotoCraft from ' + photoPackage);
+} else {
+  console.log('PhotoCraft package not found. Building with VectorCraft support only.');
 }
 const notices=[];
 for(const repo of ['vectorcraft','craft-libs']){

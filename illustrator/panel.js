@@ -15,6 +15,27 @@
       'Overwrite this file?', 'Open a document first.', 'Converting…','Opened','Exported','Conversion failed','Artboards','Compatibility','Keep Illustrator data','Restores effects and type on unchanged artwork. Includes hidden objects.','Illustrator data']
   };
   const t = labels[locale] || labels.en;
+  const photoLabels = {
+    ja: {
+      format: '形式', separate: 'レイヤーを分ける',
+      help: '8ビットRGB画像として変換します。書き出しは現在のアートボードが対象です。レイヤーを分けると非表示の最上位レイヤーも含まれます。',
+      merged: '外観を保つため、画像を統合して開きました。',
+      proof: '合成画像を表示し、個別のレイヤーは非表示グループに保存しました。'
+    },
+    zh: {
+      format: '格式', separate: '分离图层',
+      help: '转换为 8 位 RGB 图像。导出当前画板。分离模式包含隐藏的顶层图层。',
+      merged: '为保留外观，已合并为一张图像。',
+      proof: '合成图可见，各图层存放在隐藏组中。'
+    },
+    en: {
+      format: 'Format', separate: 'Separate layers',
+      help: 'Converts to 8-bit RGB images. Export uses the active artboard. Separate layers includes hidden top-level layers.',
+      merged: 'Opened as a merged image to preserve appearance.',
+      proof: 'The composite is visible. Individual layers are in a hidden group.'
+    }
+  };
+  const photoText = photoLabels[locale] || photoLabels.en;
   document.documentElement.lang = labels[locale] ? locale : 'en';
   const get = id => document.getElementById(id);
   const status = document.querySelector('output');
@@ -27,10 +48,36 @@
   native.parentElement.title=t[14];
   controls.push(native);
   get('outlines').onchange=()=>{native.disabled=get('outlines').checked;};
+  const format = get('format');
+  const separate = get('separate');
+  const formatRow = get('format-row');
+  const node = window.cep_node ? window.cep_node.require : window.require;
+  function extensionRoot() {
+    const base = cep.getSystemPath('extension');
+    return base.startsWith('file:') ? node('url').fileURLToPath(base) : base;
+  }
+  const photoAvailable = !!(node && cep && node('fs').existsSync(node('path').join(
+    extensionRoot(), 'photocraft', 'ImportExport-PhotoCraft.jsxinc')));
+  formatRow.hidden = !photoAvailable;
+  formatRow.querySelector('span').textContent = photoText.format;
+  separate.nextElementSibling.textContent = photoText.separate;
+  separate.parentElement.title = photoText.help;
+  controls.push(format, separate);
   const info=get('info');
-  info.title=t[4]+' '+t[14];
   info.setAttribute('aria-label', t[12]);
-  get('help').textContent=info.title;
+  function usingPhotoCraft() {
+    return photoAvailable && format.value === 'pcraft';
+  }
+  format.onchange = () => {
+    const photo = usingPhotoCraft();
+    get('vector-options').hidden = photo;
+    get('photo-options').hidden = !photo;
+    info.title = photo ? photoText.help : t[4]+' '+t[14];
+    get('help').textContent = info.title;
+    status.textContent = '';
+    status.className = '';
+  };
+  format.onchange();
   info.onclick=()=>{
     const hidden=get('help').hidden=!get('help').hidden;
     info.setAttribute('aria-expanded', String(!hidden));
@@ -74,14 +121,19 @@
       if(!opening && Number(await host('hasDocument'))===0) {
         status.textContent=t[6];return;
       }
-      const file=await host('choose',opening,t[opening?0:1]+' · '+document.title,t[5]);
+      const photo = usingPhotoCraft();
+      const file=await host('choose',opening,t[opening?0:1]+' · '+document.title,t[5],photo?'pcraft':'vectorcraft');
       if(!file) return;
       status.textContent=t[7];
-      const node=window.cep_node ? window.cep_node.require : window.require;
       const path=node('path'), os=node('os');
+      const root = extensionRoot();
+      if (photo) {
+        const outcome = await host('convertPhotoCraft', opening, file, root, separate.checked);
+        const description = outcome === 'merged' ? photoText.merged : outcome === 'proof' ? photoText.proof : '';
+        status.textContent = [t[opening?8:9]+' · '+path.basename(file), description].filter(Boolean).join('\n');
+        return;
+      }
       fs=node('fs');
-      const base=cep.getSystemPath('extension');
-      const root=base.startsWith('file:') ? node('url').fileURLToPath(base) : base;
       const program=path.join(root,'bin','vectorcraft-illustrator'+(os.platform()==='win32'?'.exe':''));
       dir=fs.mkdtempSync(path.join(os.tmpdir(),'vc-'));
       const svg=path.join(dir,path.basename(file).replace(/\.vectorcraft$/i,'')+'.svg');

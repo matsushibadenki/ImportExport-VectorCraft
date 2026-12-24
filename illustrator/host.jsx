@@ -12,26 +12,42 @@ var VectorCraftAI = (function () {
         }
     }
 
-    function choose(opening, label, overwrite) {
+    function choose(opening, label, overwrite, format) {
         return run(function () {
             var win = $.os.toLowerCase().indexOf("windows") >= 0;
-            var filter = "VectorCraft:*.vectorcraft";
+            var photo = format === "pcraft";
+            var extension = photo ? ".pcraft" : ".vectorcraft";
+            var suffix = photo ? /\.pcraft$/i : /\.vectorcraft$/i;
+            var filter = photo ? "PhotoCraft:*.pcraft" : "VectorCraft:*.vectorcraft";
             var file;
             if (opening) {
                 file = File.openDialog(label, win ? filter : function (item) {
-                    return item instanceof Folder || /\.vectorcraft$/i.test(item.name);
+                    return item instanceof Folder || suffix.test(item.name);
                 }, false);
             } else {
                 if (!app.documents.length) return "";
                 var base = app.activeDocument.name.replace(/\.[^.]+$/, "");
-                file = new File(Folder.myDocuments.fsName + "/" + base + ".vectorcraft")
+                file = new File(Folder.myDocuments.fsName + "/" + base + extension)
                     .saveDlg(label, win ? filter : undefined);
-                if (file && !/\.vectorcraft$/i.test(file.name)) {
-                    file = new File(file.fsName + ".vectorcraft");
-                    if (file.exists && !confirm(file.displayName + "\n" + overwrite)) return "";
+                if (file && !suffix.test(file.name)) {
+                    file = new File(file.fsName + extension);
+                    if (!photo && file.exists && !confirm(file.displayName + "\n" + overwrite)) return "";
                 }
             }
             return file ? file.fsName : "";
+        });
+    }
+
+    function convertPhotoCraft(opening, path, extensionRoot, separateLayers) {
+        return run(function () {
+            var home = new Folder(extensionRoot + "/photocraft");
+            var script = new File(home.fsName + "/ImportExport-PhotoCraft.jsxinc");
+            if (!script.exists) throw Error("PhotoCraft components are missing");
+            $.evalFile(script);
+            var converter = photoCraft(home);
+            var file = new File(path);
+            if (opening) return converter.read(file, separateLayers).merged ? "merged" : "";
+            return converter.write(app.activeDocument, file, separateLayers);
         });
     }
 
@@ -223,6 +239,6 @@ var VectorCraftAI = (function () {
             }
         });
     }
-    return {choose:choose, exportSVG:exportSVG, openSVG:openSVG,
+    return {choose:choose, convertPhotoCraft:convertPhotoCraft, exportSVG:exportSVG, openSVG:openSVG,
         hasDocument:function () {return "ok:" + app.documents.length;}};
 }());

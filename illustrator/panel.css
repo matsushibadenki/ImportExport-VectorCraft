@@ -18,6 +18,8 @@ button:disabled {opacity:.55;cursor:progress}
 #save:hover:not(:disabled) {background:#2376e4}
 :focus-visible {outline:2px solid var(--accent); outline-offset:1px}
 label {min-height:24px; cursor:pointer; width:max-content; max-width:100%}
+#format-row {width:100%; margin-bottom:8px; justify-content:space-between}
+select {font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; min-height:25px; padding:2px 4px}
 input {margin:0; accent-color:#1771e6; flex:none}
 output,section {display:block; overflow-wrap:anywhere; white-space:pre-line; user-select:text; font-size:11px}
 output {border-top:1px solid var(--line); padding-top:6px; margin-top:6px}

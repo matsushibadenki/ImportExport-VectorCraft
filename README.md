@@ -1,15 +1,15 @@
-# ImportExport-VectorCraft for Illustrator 0.1.0
+# ImportExport-VectorCraft for Illustrator 0.2.0
 
-ImportExport-VectorCraft opens and exports `.vectorcraft` files in Adobe Illustrator. This development release targets Apple Silicon Macs. File conversion was tested in Illustrator 2027 (31.0.1). The extension bundles a Rust converter and processes files locally. Using the installed extension requires only Illustrator.
+ImportExport-VectorCraft opens and exports VectorCraft (`.vectorcraft`) and PhotoCraft (`.pcraft`) files in one Illustrator panel. This development release targets Apple Silicon Macs. File conversion was tested in Illustrator 2027 (31.0.1). The extension bundles both format converters and processes files locally. Using the installed extension requires only Illustrator.
 
 The panel is available in English, Japanese, and Simplified Chinese.
 
 ## Install and use
 
-1. Extract the Mac release ZIP. Keep `Install-ImportExport-VectorCraft.command` and `ImportExport-VectorCraft-macos-arm64.zxp` in the same folder. The ZIP also includes two sample documents.
+1. Extract the Mac release ZIP. Keep `Install-ImportExport-VectorCraft.command` and `ImportExport-VectorCraft-macos-arm64.zxp` in the same folder. The ZIP includes sample documents for both formats.
 2. Run `Install-ImportExport-VectorCraft.command` from Finder. It installs the extension for the current user and preserves any existing installation. To replace an earlier installation, quit Illustrator and move the extension folder listed below out of the CEP extensions directory before running the installer. Administrator privileges and CEP debug mode are unnecessary.
 3. Save any open documents, restart Illustrator, and choose **Window → Extensions → ImportExport-VectorCraft**.
-4. In the panel, choose **Open** to import a `.vectorcraft` file. Use **Export** to write the edited document back to VectorCraft format. To save an Illustrator document, choose **File → Save As** and select `.ai`. The bridge removes its temporary SVG after import.
+4. Select `.vectorcraft` or `.pcraft` under **Format**, then choose **Open** or **Export**. To save the Illustrator document, choose **File → Save As** and select `.ai`. The extension keeps temporary conversion files only for the duration of the operation.
 
 The development ZXP uses a self-signed certificate. The bundled converter has an ad hoc signature and has not been notarized by Apple. Managed Mac policies may restrict installation or execution. The installer and package signature were verified in an isolated user directory. Panel activation after restarting Illustrator was outside that test.
 
@@ -19,13 +19,21 @@ To uninstall, quit Illustrator and move this folder out of the CEP extensions di
 ~/Library/Application Support/Adobe/CEP/extensions/io.vectorcraft.bridge.illustrator
 ```
 
-## Conversion options
+## PhotoCraft
+
+PhotoCraft export renders the active Illustrator artboard at 72 ppi in 8-bit RGB and embeds its ICC profile. Open creates an Illustrator RGB document with embedded raster artwork. Shapes, effects, and vertical or horizontal text remain visible as pixels. Keep the original Illustrator document available for editing paths, text, or live effects.
+
+Enable **Separate layers** to retain top-level layer names, stacking order, and visibility where supported. This option can include hidden artwork. If separate layers cannot match the original appearance, the extension can use a merged image. On export, the individual images are retained in a hidden group when the merged image is needed. Exports require a new filename.
+
+The integrated Apple Silicon build uses the existing ImportExport-PhotoCraft package and its converter. [PhotoCraft upstream source](https://github.com/storytold/photocraft/tree/f1707fe6d3c058b392aa10fcef045ddaaa404780)
+
+## VectorCraft conversion options
 
 - **Keep Illustrator data** is enabled by default. On export, it embeds Illustrator's private editing data alongside the VectorCraft objects. On import, it restores that data when the document matches the saved copy. The embedded data may include hidden artwork and original text. Turn this option off when opening files from untrusted sources or exporting files that should omit private editing data.
 - **Outline text** converts text to paths and disables the use of Illustrator editing data. To preserve the intended shape, make sure the document's fonts are available before converting.
 - **Use gzip on export** compresses the resulting VectorCraft file.
 
-## Compatibility
+## VectorCraft compatibility
 
 | Feature | Support and limits |
 | --- | --- |
@@ -58,6 +66,8 @@ node scripts/package.mjs
 
 The package is written to `dist/` and includes dependency license notices. Windows packaging uses the shared CEP panel, ExtendScript, and Rust converter with the MSVC toolchain. The Windows and Intel Mac releases are pending host testing.
 
+The package script includes PhotoCraft when it finds a built ImportExport-PhotoCraft package in the sibling `PhotoCraft/dist/ImportExport-PhotoCraft` folder on macOS or `PhotoCraft/dist/windows/ImportExport-PhotoCraft` on Windows. Set `PHOTOCRAFT_PACKAGE_DIR` to use a package from a different path. Without a PhotoCraft package, the build contains the VectorCraft converter and hides the format selector. Build the matching PhotoCraft package first to reproduce the combined release.
+
 ## Test with Illustrator
 
 After building, launch Illustrator on a Mac and run:
@@ -72,6 +82,8 @@ These scripts close only the documents opened or created by the tests. After pac
 ```sh
 node tests/panel.cjs target/extension-macos-arm64
 ```
+
+With the PhotoCraft package included, open Illustrator and run `swift scripts/illustrator-test.swift tests/photocraft.jsx` to verify export, reimport, layer visibility, and overwrite protection through the shared host code.
 
 ## Implementation
 
