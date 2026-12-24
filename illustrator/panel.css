@@ -1,0 +1,27 @@
+:root { color-scheme: dark; --fg:#ededed; --line:#686868; --hover:#515151; --accent:#83bcff; --bg:#343434 }
+:root.light {color-scheme:light; --fg:#232323; --line:#999; --hover:#ddd; --accent:#0057af; --bg:#eee}
+* {box-sizing:border-box}
+body {margin:0; padding:8px 12px; background:var(--bg); color:var(--fg); font:12px/1.45 -apple-system, "Segoe UI", sans-serif; user-select:none}
+header,button,label {display:flex; align-items:center; gap:6px}
+header {height:22px; margin-bottom:8px}
+header strong {min-width:0; font-weight:550; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+svg {width:17px; height:17px; flex:none; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round}
+.mark {width:24px; height:20px; color:var(--accent)}
+.mark rect {fill:var(--bg)}
+@media (max-width:230px) {header .mark {display:none}}
+#info {margin-left:auto; padding:3px; color:inherit; background:none; border:0}
+main {display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px}
+button {font:inherit; color:inherit; justify-content:center; min-width:0; height:30px; border-radius:6px; border:1px solid var(--line); background:transparent; padding:0 3px; cursor:pointer}
+button:hover:not(:disabled), #info:hover {background:var(--hover)}
+button:disabled {opacity:.55;cursor:progress}
+#save {background:#1266d3; color:white; border-color:transparent}
+#save:hover:not(:disabled) {background:#2376e4}
+:focus-visible {outline:2px solid var(--accent); outline-offset:1px}
+label {min-height:24px; cursor:pointer; width:max-content; max-width:100%}
+input {margin:0; accent-color:#1771e6; flex:none}
+output,section {display:block; overflow-wrap:anywhere; white-space:pre-line; user-select:text; font-size:11px}
+output {border-top:1px solid var(--line); padding-top:6px; margin-top:6px}
+output:empty, [hidden] {display:none}
+section {margin-bottom:9px}
+output.error {color:#ffac9d}
+.light output.error {color:#a22314}

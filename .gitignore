@@ -1,0 +1,18 @@
+# Cargo builds, local test output, and generated release packages
+/target/
+/dist/
+
+# Pinned dependency checkouts created by scripts/prepare.mjs
+/upstream/
+
+# Local signing certificates and credentials
+*.p12
+*.pfx
+.env
+.env.*
+!.env.example
+
+# macOS and Windows metadata
+.DS_Store
+Thumbs.db
+Desktop.ini

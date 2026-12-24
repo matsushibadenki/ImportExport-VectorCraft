@@ -1,0 +1,29 @@
+[package]
+name = "vectorcraft-illustrator"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vectorcraft-format = { path = "upstream/vectorcraft/crates/format" }
+vectorcraft-doc = { path = "upstream/vectorcraft/crates/doc" }
+vectorcraft-svg = { path = "upstream/vectorcraft/crates/svg" }
+vectorcraft-text = { path = "upstream/vectorcraft/crates/text" }
+vectorcraft-color = { path = "upstream/vectorcraft/crates/color" }
+vectorcraft-render = { path = "upstream/vectorcraft/crates/render" }
+serde_json = "1"
+serde = {version="1", features=["derive"]}
+roxmltree = "0.21"
+sha2 = "0.10"
+craft-geom = { path = "upstream/craft-libs/crates/geom" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+opt-level = 2
+
+[patch.crates-io]
+skrifa = { path = "upstream/craft-libs/vendor/skrifa" }
+linesweeper = { path = "upstream/craft-libs/vendor/linesweeper" }

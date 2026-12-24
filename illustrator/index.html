@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<title>ImportExport-VectorCraft</title>
+<link rel="stylesheet" href="panel.css">
+<script defer src="layout.js"></script>
+<script defer src="panel.js"></script>
+</head>
+<body>
+<header>
+  <svg class="mark" viewBox="0 0 30 24" aria-hidden="true"><path d="M3 4c0 22 24 22 24 0M3 4h24"/><rect x="1" y="2" width="4" height="4"/><rect x="25" y="2" width="4" height="4"/><rect x="13" y="18.5" width="4" height="4"/></svg>
+  <strong>ImportExport-VectorCraft</strong>
+  <button type="button" id="info" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 9v5M10 5.8v.4"/></svg></button>
+</header>
+<section id="help" hidden></section>
+<main>
+<button type="button" id="open"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 16V4h6l2 2h6v3M2 16l3-7h13l-3 7Z"/></svg><span></span></button>
+<button type="button" id="save"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 12V2m-4 4 4-4 4 4M3 11v6h14v-6"/></svg><span></span></button>
+</main>
+<label><input id="native" type="checkbox" checked><span></span></label>
+<label><input id="outlines" type="checkbox"><span></span></label>
+<label><input id="gzip" type="checkbox" checked><span></span></label>
+<output role="status" aria-live="polite"></output>
+</body>
+</html>
