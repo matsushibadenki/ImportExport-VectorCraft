@@ -1,4 +1,4 @@
-# ImportExport-VectorCraft for Illustrator 0.9.0
+# ImportExport-VectorCraft for Illustrator 0.10.0
 
 ImportExport-VectorCraft opens and exports VectorCraft (`.vectorcraft`) and PhotoCraft (`.pcraft`) files in one Illustrator panel. This development release targets Apple Silicon Macs. File conversion was tested in Illustrator 2027 (31.0.1). The extension bundles both format converters and processes files locally. Using the installed extension requires only Illustrator.
 
@@ -45,7 +45,7 @@ The integrated Apple Silicon build uses the existing ImportExport-PhotoCraft pac
 | Appearance stacks | Keeps supported solid fills and centered strokes in paint order on one editable path, including linked swatches on those rows. Supported brush strokes, variable-width strokes, and paint-level effects use Illustrator art styles. |
 | Brushes and width | Keeps compatible calligraphic and left-to-right art brushes, scatter, pattern and bristle brushes, and asymmetric variable-width points. Applied brushes remain linked to their editable definitions. |
 | Tablet brush settings | Scatter preserves the size, spacing, scatter and rotation ranges and their tablet response modes. Pattern preserves Stretch to Fit with vector tiles, spacing, flips and the tablet-controlled scale range. Bristle preserves tip shape, size, length, density, thickness, paint opacity and stiffness. |
-| Recorded pen input | Keeps pressure, tilt, bearing, barrel rotation and stylus wheel as data on compatible editable brush paths. Illustrator's editing stream records sample positions at one-percent intervals and readings in 8-bit values. |
+| Recorded pen input | Keeps pressure, tilt, bearing, barrel rotation and stylus wheel on compatible editable brush paths. Illustrator uses one-percent positions and 8-bit values for its native curves. A path dictionary keeps every original VectorCraft sample. Matching channels recover those samples at full precision. |
 | Live effects | Keeps supported Offset Path, Round Corners and Drop Shadow effects attached to their individual solid fill or stroke, in effect order. Other effects or unsupported settings can open as drawn artwork. The template’s PDF preview can omit paint-level raster effects that remain editable when Illustrator opens the template. |
 | Text | Supports horizontal and vertical writing and rectangular area text. Supported RGB text preserves mixed fonts and sizes, color, spacing attributes, paragraph alignment and indents, and rows or columns. The converter rejoins matching SVG fragments and restores original spaces and paragraph breaks. Complex scripts and typesetting, substituted fonts, ruby, character strokes, overflow, threaded frames, and rotated or curved frames can still differ. |
 | Color and links | Global process and spot fills and strokes can retain their swatch links and tint values. Editing a shared swatch updates its references. ICC profiles, external links, and other swatch types have format-dependent limits. |
@@ -53,11 +53,13 @@ The integrated Apple Silicon build uses the existing ImportExport-PhotoCraft pac
 
 Keep Illustrator data restores the original editing data for unchanged documents. Shared curves across brush rows on the same path are portable. Independent curves per appearance row, automatically generated pattern corners, settings applied to an individual stroke and unrecognized pen records can require the drawn fallback. Brush renderers can show different scatter placement or bristle texture.
 
+Full-precision recovery is built into the exported path and works independently of the Illustrator snapshot. Save the document as an Illustrator file to retain the path dictionary. If Illustrator changes a channel or the dictionary is removed, the converter uses the current native samples for that channel. Files containing only the rounded native samples carry that precision into VectorCraft.
+
 The Mac smoke test verified matching PNG output for an unchanged Illustrator document with a drop shadow, a nested layer set to Multiply at 73% opacity, and horizontal and vertical area text. A separate test edits a gradient stop in the VectorCraft file model and reads the document back in Illustrator, verifying editable gradients, clipping, dashes, Screen, and opacity after the original editing snapshot becomes stale. An advanced-appearance test edits a mask, an appearance stack, and a linked swatch in the VectorCraft document, reopens it as a new Illustrator document, and checks the editable data after a second export. The live-appearance test changes brush settings, width points and effects in the VectorCraft document, opens them in Illustrator and checks the artwork after re-export. All seven official samples passed the file-reading test. The large Still Life sample timed out in the previous Illustrator regression test.
 
 ## Build from source
 
-The build pins specific revisions of the VectorCraft 0.25.3 and craft-libs repositories. The preparation script checks them out locally, applies the included Illustrator appearance, brush and tablet input patches, and rewrites the dependency paths. The upstream toolchain is Rust 1.100.0. This development build and its tests also ran on Rust 1.99.1 with `--ignore-rust-version`. [VectorCraft source](https://github.com/storytold/vectorcraft/tree/3be159900a577891583601df400eca7c0ee0ede6) · [craft-libs source](https://github.com/storytold/craft-libs/tree/0b7026e9672bbad2d3af5b10591b78fe47958862)
+The build pins specific revisions of the VectorCraft 0.25.3 and craft-libs repositories. The preparation script checks them out locally, applies the included Illustrator appearance, brush and tablet patches, and rewrites the dependency paths. The upstream toolchain is Rust 1.100.0. This development build and its tests also ran on Rust 1.99.1 with `--ignore-rust-version`. [VectorCraft source](https://github.com/storytold/vectorcraft/tree/3be159900a577891583601df400eca7c0ee0ede6) · [craft-libs source](https://github.com/storytold/craft-libs/tree/0b7026e9672bbad2d3af5b10591b78fe47958862)
 
 Run the following commands with Git, Node.js, and Rust available.
 
@@ -75,7 +77,7 @@ node scripts/package.mjs
 
 The package is written to `dist/` and includes dependency license notices. Windows packaging uses the shared CEP panel, ExtendScript, and Rust converter with the MSVC toolchain. The Windows and Intel Mac releases are pending host testing.
 
-For a combined build, set `PHOTOCRAFT_PACKAGE_DIR` to the Illustrator edition of ImportExport-PhotoCraft. The script also checks the sibling PhotoCraft release folders for that edition. The Photoshop edition has a different scripting interface and is excluded. The 0.9.0 Mac release reuses the Illustrator converter from 0.2.0. To reproduce that build from the older signed ZXP, extract its `photocraft/` directory and set `PHOTOCRAFT_PACKAGE_DIR` to the extracted folder. Without an Illustrator-compatible package, the build contains the VectorCraft converter and hides the format selector.
+For a combined build, set `PHOTOCRAFT_PACKAGE_DIR` to the Illustrator edition of ImportExport-PhotoCraft. The script also checks the sibling PhotoCraft release folders for that edition. The Photoshop edition has a different scripting interface and is excluded. The 0.10.0 Mac release reuses the Illustrator converter from 0.2.0. To reproduce that build from the older signed ZXP, extract its `photocraft/` directory and set `PHOTOCRAFT_PACKAGE_DIR` to the extracted folder. Without an Illustrator-compatible package, the build contains the VectorCraft converter and hides the format selector.
 
 ## Test with Illustrator
 
@@ -88,10 +90,13 @@ node scripts/advanced-appearance-mac.mjs
 node scripts/live-appearance-mac.mjs
 node scripts/tablet-brushes-mac.mjs
 node scripts/tablet-brushes-mac.mjs --recorded
+node scripts/tablet-brushes-mac.mjs --precision
 node scripts/samples-mac.mjs
 ```
 
 The tablet brush test opens editable strokes in Illustrator, exports to VectorCraft, uses VectorCraft's `brush.options` command to edit all three brushes, then verifies the settings in a second Illustrator round trip without an embedded snapshot. The `--recorded` test also verifies all five recorded channels after a path edit in Illustrator and a curve edit in the VectorCraft file. Set `VECTORCRAFT_CLI` if VectorCraft is installed outside the default Applications folder.
+
+The `--precision` test compares non-grid sample positions and values across five trips, including a path with 512 original samples in each channel. Each trip saves and reopens an Illustrator file, then exports current editable artwork without an embedded snapshot.
 
 The Mac ZIP includes `Samples/Tablet-Brushes.vectorcraft` and `Samples/Recorded-Pen-Input.vectorcraft`. Open either sample and visit **Window → Brushes** in Illustrator to inspect the editable definitions. The second sample includes all five recorded curves on each brush path.
 

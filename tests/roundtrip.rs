@@ -346,6 +346,7 @@ fn a_single_variable_stroke_and_solid_row_effects_survive_native_interchange() {
 
 #[test]
 fn recorded_pen_channels_survive_in_an_editable_template_path() {
+    use std::fmt::Write as _;
     use std::sync::Arc;
     use vectorcraft_doc::{AngleProfile, NodeKind, PressureProfile};
     use vectorcraft_illustrator::decode_with_template;
@@ -375,18 +376,29 @@ fn recorded_pen_channels_survive_in_an_editable_template_path() {
         .stroke_mut()
         .unwrap();
     input.brush = Some("Test Nib".into());
-    let profile = |values: [f64; 3]| {
-        let points = [0.0, 0.41, 1.0].into_iter().zip(values).collect();
-        PressureProfile { points }
+    // Exercise the full-size dictionary payload and values off both Illustrator grids.
+    let curve = |f: fn(f64) -> f64| {
+        (0..PressureProfile::MAX_POINTS)
+            .map(|i| {
+                let t = i as f64 / (PressureProfile::MAX_POINTS - 1) as f64;
+                (t, f(t))
+            })
+            .collect()
     };
-    input.pressure = Some(profile([0.25, 0.75, 0.4]));
-    input.wheel = Some(profile([0.1, 0.5, 0.7]));
-    input.tilt = Some(profile([0.8, 0.2, 0.6]));
+    input.pressure = Some(PressureProfile {
+        points: curve(|t| 0.123456789 + t * 0.4),
+    });
+    input.wheel = Some(PressureProfile {
+        points: curve(|t| 0.191818181 + t * 0.333333333),
+    });
+    input.tilt = Some(PressureProfile {
+        points: curve(|t| 0.811821987 - t * 0.6),
+    });
     input.bearing = Some(AngleProfile {
-        points: vec![(0.0, 150.0), (0.41, 175.0), (1.0, 210.0)],
+        points: curve(|t| 150.123456789 + t * 63.45678901),
     });
     input.rotation = Some(AngleProfile {
-        points: vec![(0.0, -80.0), (0.41, -30.0), (1.0, 75.0)],
+        points: curve(|t| -80.13579 + t * 205.678901),
     });
     let input = input.clone();
     vc::write_atomic(&file, &vc::save_file(&doc)).unwrap();
@@ -404,39 +416,90 @@ fn recorded_pen_channels_survive_in_an_editable_template_path() {
     assert!(matches!(node.kind, NodeKind::Path { .. }));
     let stroke = node.appearance.stroke().unwrap();
     assert_eq!(stroke.brush, input.brush);
+    assert_eq!(stroke.pressure, input.pressure);
+    assert_eq!(stroke.wheel, input.wheel);
+    assert_eq!(stroke.tilt, input.tilt);
+    assert_eq!(stroke.bearing, input.bearing);
+    assert_eq!(stroke.rotation, input.rotation);
 
-    let compare = |actual: &[(f64, f64)], expected: &[(f64, f64)], tolerance: f64| {
-        assert_eq!(actual.len(), expected.len());
-        for ((t, v), (expected_t, expected_v)) in actual.iter().zip(expected) {
-            assert!(
-                (t - expected_t).abs() < 0.005,
-                "position {t} for {expected_t}"
-            );
-            assert!(
-                (v - expected_v).abs() < tolerance,
-                "value {v} for {expected_v}"
-            );
+    let decoded =
+        String::from_utf8(vectorcraft_eps::decode_ai_private(program.as_slice()).unwrap()).unwrap();
+    let serialize = |saves: u8| {
+        let mut saved = String::with_capacity(decoded.len());
+        for line in decoded.lines() {
+            if line.starts_with("%%VectorCraftTabletEncoding:") {
+                continue;
+            }
+            let record = line
+                .strip_prefix("%_(")
+                .and_then(|line| line.split_once(") Xt "))
+                .filter(|(_, suffix)| suffix.ends_with(" XD"));
+            if let Some((hex, suffix)) = record {
+                // Illustrator serializes long channels with 15 samples per Xt fragment.
+                let mut fragments = hex.as_bytes().chunks(15 * 4).peekable();
+                while let Some(fragment) = fragments.next() {
+                    saved.push_str("%_(");
+                    for pair in fragment.chunks_exact(4) {
+                        let at = std::str::from_utf8(&pair[..2]).unwrap();
+                        let value =
+                            u8::from_str_radix(std::str::from_utf8(&pair[2..]).unwrap(), 16)
+                                .unwrap();
+                        let value = value.saturating_sub(saves).max(128).min(value);
+                        write!(saved, "{at}{value:02X}").unwrap();
+                    }
+                    if fragments.peek().is_some() {
+                        saved.push_str(") Xt\n");
+                    } else {
+                        writeln!(saved, ") Xt {suffix}").unwrap();
+                    }
+                }
+            } else {
+                writeln!(saved, "{line}").unwrap();
+            }
         }
+        saved
     };
-    for (actual, expected) in [
-        (&stroke.pressure, &input.pressure),
-        (&stroke.wheel, &input.wheel),
-        (&stroke.tilt, &input.tilt),
-    ] {
-        compare(
-            &actual.as_ref().unwrap().points,
-            &expected.as_ref().unwrap().points,
-            0.006,
-        );
+    for saves in [1, 2, 11, 127] {
+        let saved = serialize(saves);
+        let (restored, notes) = vectorcraft_eps::ai_alone_decoded(
+            saved.as_bytes(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let stroke = restored.layers[0].children().unwrap()[0]
+            .appearance
+            .stroke()
+            .unwrap();
+        assert_eq!(stroke.pressure, input.pressure, "after {saves} saves");
+        assert_eq!(stroke.wheel, input.wheel, "after {saves} saves");
+        assert_eq!(stroke.tilt, input.tilt, "after {saves} saves");
+        assert_eq!(stroke.bearing, input.bearing, "after {saves} saves");
+        assert_eq!(stroke.rotation, input.rotation, "after {saves} saves");
     }
-    for (actual, expected) in [
-        (&stroke.bearing, &input.bearing),
-        (&stroke.rotation, &input.rotation),
-    ] {
-        compare(
-            &actual.as_ref().unwrap().points,
-            &expected.as_ref().unwrap().points,
-            1.6,
-        );
-    }
+
+    // Change the native pressure and remove the native wheel record after two saves.
+    let mut saved = serialize(2);
+    let pressure_end = saved.find(" Xt 0 XD\n").unwrap();
+    let wheel_start = pressure_end + " Xt 0 XD\n".len();
+    let wheel_end = saved.find(" Xt 1 XD\n").unwrap() + " Xt 1 XD\n".len();
+    saved.replace_range(wheel_start..wheel_end, "");
+    saved.replace_range(pressure_end - 3..pressure_end - 1, "A0");
+    let (edited, notes) =
+        vectorcraft_eps::ai_alone_decoded(saved.as_bytes(), Default::default(), Default::default())
+            .unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let stroke = edited.layers[0].children().unwrap()[0]
+        .appearance
+        .stroke()
+        .unwrap();
+    assert_eq!(
+        stroke.pressure.as_ref().unwrap().points.last(),
+        Some(&(1.0, 161.0 / 256.0))
+    );
+    assert_eq!(stroke.wheel, None);
+    assert_eq!(stroke.tilt, input.tilt);
+    assert_eq!(stroke.bearing, input.bearing);
+    assert_eq!(stroke.rotation, input.rotation);
 }

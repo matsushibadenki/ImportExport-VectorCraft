@@ -4,7 +4,8 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import parseLayout from '../illustrator/layout.js';
 
-const recorded = process.argv.includes('--recorded');
+const precise = process.argv.includes('--precision');
+const recorded = precise || process.argv.includes('--recorded');
 const workspace = fs.mkdtempSync(path.join('target', recorded ? 'pen-input-' : 'tablet-brushes-'));
 const bridge = 'target/release/vectorcraft-illustrator';
 const vectorcraft = process.env.VECTORCRAFT_CLI || '/Applications/VectorCraft.app/Contents/MacOS/vectorcraft-cli';
@@ -13,8 +14,9 @@ const brushNames = ['Transfer Scatter', 'Transfer Pattern', 'Transfer Bristle'];
 const pathNames = ['ScatterLine', 'PatternLine', 'BristleLine'];
 const tileNames = ['ScatterTile', 'PatternSide', 'PatternOuter', 'PatternInner', 'PatternStart', 'PatternEnd'];
 const tileColors = ['000000', '137a91', '17945f', '1751a6', 'e17e29', 'bc2a5b'];
+const testEnv = precise ? {...process.env, VECTORCRAFT_AI_TEST_TIMEOUT:'240'} : process.env;
 const run = (program, args, input) =>
-  execFileSync(program, args, {input, encoding:'utf8', timeout:90000, maxBuffer:8<<20}).trim();
+  execFileSync(program, args, {input, encoding:'utf8', timeout:precise ? 270000 : 90000, env:testEnv, maxBuffer:8<<20}).trim();
 const convert = (args, input) => JSON.parse(run(bridge, args, input));
 
 function read(file) {
@@ -42,7 +44,21 @@ function near(actual, expected) {
 }
 
 function penCurves(index, edited) {
-  const points = values => ({points:values.map((value, i) => [[0, .24, .53, .79, 1][i], value])});
+  const positions = precise ? [0, .2431678901234567, .5361928374659187, .7922222283333444, 1] : [0, .24, .53, .79, 1];
+  const points = values => {
+    const samples = values.map((value, i) => [
+      positions[i], precise ? value + .0001728394056173 * (i+1) : value
+    ]);
+    if (!precise || index !== 0) return {points:samples};
+    // A dense path exercises every channel at VectorCraft's sample limit.
+    let segment = 0;
+    return {points:Array.from({length:512}, (_, sample) => {
+      const t = sample / 511;
+      while (t > samples[segment+1][0]) segment++;
+      const [[start, a], [end, b]] = samples.slice(segment, segment+2);
+      return [t, a + (b-a) * ((t-start) / (end-start))];
+    })};
+  };
   return {
     pressure:points([.12+index*.09, edited ? .58 : .91, .32, .86, .24]),
     wheel:points([.09, .35, edited ? .84 : .74, .63, .26]),
@@ -55,6 +71,10 @@ function penCurves(index, edited) {
 function verifyPen(stroke, curves, name) {
   for (const [channel, expected] of Object.entries(curves)) {
     const measured = stroke[channel]?.points;
+    if (precise) {
+      assert.deepEqual(measured, expected.points, name + ' ' + channel + ' exact samples');
+      continue;
+    }
     assert.equal(measured?.length, expected.points.length, name + ' ' + channel + ' samples');
     const degrees = channel === 'bearing' || channel === 'rotation';
     for (const [i, [t, value]] of expected.points.entries()) {
@@ -82,6 +102,7 @@ function roundtrip(file, key) {
   const jsx = path.join(workspace, 'reopen.jsx');
   fs.writeFileSync(jsx, '#include "../../illustrator/host.jsx"\nvar fileName=' + JSON.stringify(key) +
     ';\nvar info=' + JSON.stringify(info) + ';\nvar recorded=' + recorded +
+    ';\nvar precise=' + precise +
     ';\n' + fs.readFileSync('tests/tablet-brushes-check.jsx', 'utf8'));
   const response = run('swift', ['scripts/illustrator-test.swift', jsx]);
   assert(response.startsWith('ok:'), response);
@@ -158,6 +179,7 @@ try {
   write(seed, input);
   const first = roundtrip(seed, 'first');
   verify(first, settings);
+  if (precise) console.log('Illustrator save and reopen 1/5 verified.');
 
   // Rebuild fresh Illustrator data after editing VectorCraft's brush definitions.
   settings.scatterModes = ['tilt', 'pressure', 'rotation', 'bearing'];
@@ -182,12 +204,23 @@ try {
     pathNames.forEach((name, index) => Object.assign(named(revised, name).appearance.items[0], penCurves(index, true)));
     write(edited, revised);
   }
-  const returned = roundtrip(edited, 'returned');
+  let returned = roundtrip(edited, 'returned');
   verify(returned, settings, recorded);
-  fs.copyFileSync(path.join(workspace, 'returned.vectorcraft'), recorded ?
-    'target/pen-input-roundtrip.vectorcraft' : 'target/tablet-brushes-roundtrip.vectorcraft');
+  if (precise) {
+    console.log('Illustrator save and reopen 2/5 verified.');
+    const previous = path.join(workspace, 'again.vectorcraft');
+    for (let i=1; i<=3; i++) {
+      write(previous, returned);
+      returned = roundtrip(previous, 'repeat-'+i);
+      verify(returned, settings, true);
+      console.log(`Illustrator save and reopen ${i+2}/5 verified.`);
+    }
+  }
+  write(recorded ?
+    'target/pen-input-roundtrip.vectorcraft' : 'target/tablet-brushes-roundtrip.vectorcraft', returned);
   complete = true;
-  console.log(recorded ? 'Verified editable brush paths with five recorded pen channels and curve edits.' :
+  console.log(precise ? 'Verified exact values across five Illustrator save and reopen cycles.' :
+    recorded ? 'Verified editable brush paths with five recorded pen channels and curve edits.' :
     'Verified editable scatter, pattern, and bristle brushes and the changed tablet response settings.');
 } finally {
   if (complete) fs.rmSync(workspace, {recursive:true, force:true});

@@ -22,6 +22,15 @@
                 stroke.strokeWidth += 0.15;
             }
         }
+        if (precise) {
+            var file = new File(dir + fileName + "-saved.ai");
+            var save = new IllustratorSaveOptions();
+            save.pdfCompatible = true;
+            doc.saveAs(file, save);
+            doc.close(SaveOptions.DONOTSAVECHANGES);
+            doc = null;
+            doc = app.open(file);
+        }
         return VectorCraftAI.exportSVG(dir + fileName + "-check.svg", false, dir + fileName + "-source.svg");
     } catch (error) {
         return "error:" + error.message;

@@ -41,7 +41,8 @@ if(local!==original)fs.writeFileSync(file,local);
 const patches=[
   'vectorcraft-ai-appearance.patch',
   'vectorcraft-ai-tablet-brushes.patch',
-  'vectorcraft-ai-pen-input.patch'
+  'vectorcraft-ai-pen-input.patch',
+  'vectorcraft-ai-pen-precision.patch'
 ].map(file=>fs.readFileSync('patches/'+file));
 const apply=(patch,...args)=>execFileSync('git',['-C','upstream/vectorcraft','apply',...args],{
   input:patch,stdio:['pipe','pipe','pipe']

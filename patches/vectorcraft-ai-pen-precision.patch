@@ -1,0 +1,465 @@
+diff --git a/crates/eps/src/ai_editing/writer/styles.rs b/crates/eps/src/ai_editing/writer/styles.rs
+--- a/crates/eps/src/ai_editing/writer/styles.rs
++++ b/crates/eps/src/ai_editing/writer/styles.rs
+@@ -1134,7 +1134,7 @@
+         if let Some(samples) = tablet {
+             samples.write(&mut self.body);
+         }
+-        self.dictionary(orig);
++        self.dictionary(orig, tablet.is_some());
+         self.bound_type = None;
+         self.hidden -= 1;
+         self.shown = shown_by;
+diff --git a/crates/eps/src/ai_editing/writer.rs b/crates/eps/src/ai_editing/writer.rs
+--- a/crates/eps/src/ai_editing/writer.rs
++++ b/crates/eps/src/ai_editing/writer.rs
+@@ -1023,7 +1023,7 @@
+                 self.graph_tags.push(self.body.len());
+                 self.line(&t);
+             }
+-            let mask_written = self.dictionary(n);
++            let mask_written = self.dictionary(n, false);
+             if let Some(b) = block {
+                 self.body.push_str(&b);
+             }
+@@ -1148,7 +1148,7 @@
+     /// [`Self::define_symbol`]), or is a blend's key object (its part and id after the name, see
+     /// [`blends`]). False when `n` has an opacity mask that is left out: nested too deep, or its art
+     /// doesn't fit.
+-    fn dictionary(&mut self, n: &Node) -> bool {
++    fn dictionary(&mut self, n: &Node, write_tablet_precision: bool) -> bool {
+         let name = n.name.as_deref().filter(|s| !s.is_empty());
+         let moved = std::mem::take(&mut self.wrap_moved);
+         let wrap = n.extras().wrap.filter(|_| self.drawn == 0 && !self.in_look && !moved);
+@@ -1177,7 +1177,15 @@
+             _ => None,
+         };
+         let art_id = self.asset_id(n.id);
+-        if name.is_none() && mask.is_none() && bound.is_empty() && entries.is_none() && wrap.is_none() && role.is_none() && art_id.is_none() {
++        if name.is_none()
++            && mask.is_none()
++            && bound.is_empty()
++            && entries.is_none()
++            && wrap.is_none()
++            && role.is_none()
++            && art_id.is_none()
++            && !write_tablet_precision
++        {
+             return mask_written;
+         }
+         let start = self.body.len();
+@@ -1187,6 +1195,9 @@
+         if let Some(e) = entries {
+             self.body.push_str(&e);
+         }
++        if write_tablet_precision {
++            crate::ai_tablet::write_exact(&mut self.body, &n.appearance);
++        }
+         if has_id {
+             let id = self.take_id(name.unwrap_or("XMLID"));
+             let _ = writeln!(self.body, "%_/XMLUID : {} ; (AI10_ArtUID) ,", ps::bytes(id.as_bytes()));
+@@ -1212,7 +1223,7 @@
+         if let Some(m) = mask
+             && !self.mask(m)
+         {
+-            if !has_id && !has_entries && wrap.is_none() && !has_role && art_id.is_none() {
++            if !has_id && !has_entries && wrap.is_none() && !has_role && art_id.is_none() && !write_tablet_precision {
+                 self.body.truncate(start);
+                 return false;
+             }
+@@ -1446,7 +1457,7 @@
+             self.line("*U");
+         }
+         if self.body.len() > start {
+-            self.dictionary(first);
++            self.dictionary(first, false);
+         }
+     }
+ 
+@@ -1558,7 +1569,7 @@
+         let path_end = self.body.len();
+         // Text wrap options go only on the outline area type wraps around.
+         self.wrap_moved = !wrapped;
+-        self.dictionary(first);
++        self.dictionary(first, false);
+         if self.body.len() == path_end {
+             self.body.truncate(start);
+             (self.state, self.gs, self.objects) = (state, gs, objects);
+@@ -2302,8 +2313,13 @@
+ /// `XI` without `%_`, and `%_%%EndData` ends them, as in the files users sent. Samples hidden
+ /// already (an opacity mask's art in a pattern's tile) keep their one `%_`.
+ pub(super) fn hide(text: &str, out: &mut String) {
++    let mut in_tablet_binary = false;
+     for l in text.lines() {
+-        if l.starts_with(images::SAMPLES_LINE) {
++        if in_tablet_binary {
++            // Binary blocks are data in single-percent comment lines.
++            out.push_str(l);
++            in_tablet_binary = !l.ends_with("~>");
++        } else if l.starts_with(images::SAMPLES_LINE) {
+             match l.strip_suffix("%%EndData") {
+                 Some(samples) if !samples.ends_with("%_") => {
+                     out.push_str(samples);
+@@ -2316,6 +2332,7 @@
+                 out.push_str("%_");
+             }
+             out.push_str(l);
++            in_tablet_binary = l == crate::ai_tablet::PRECISION_BINARY;
+         }
+         out.push('\n');
+     }
+diff --git a/crates/eps/src/ai_tablet.rs b/crates/eps/src/ai_tablet.rs
+--- a/crates/eps/src/ai_tablet.rs
++++ b/crates/eps/src/ai_tablet.rs
+@@ -3,6 +3,9 @@
+ //! Each `(…) Xt n XD` record carries one channel as ASCII hexadecimal pairs of
+ //! bytes. The first byte is distance along the path in percent, the second is
+ //! the pen reading. Channel order matches Illustrator's tablet-data suite.
++//! The artwork dictionary also holds the original curves as little-endian
++//! f64 pairs. A channel is restored only when its projection still matches
++//! the path's current native record.
+ 
+ use std::fmt::Write;
+ 
+@@ -15,12 +18,19 @@
+ // reading times 255. Recover an input byte that saves to the same code.
+ const INPUT_VALUE_SCALE: f64 = 256.0;
+ pub(crate) const INPUT_HEADER: &str = "%VectorCraftTabletEncoding: InputBytes";
++pub(crate) const PRECISION_KEY: &str = "VectorCraftTabletPrecision_v1";
++pub(crate) const PRECISION_BINARY: &str = "%_/Binary : /ASCII85Decode ,";
++const POINT_SIZE: usize = 16;
++const MAX_PRECISION_BYTES: usize = CHANNELS * (2 + PressureProfile::MAX_POINTS * POINT_SIZE);
++pub(crate) const MAX_PRECISION_BLOCK: usize = 72 * 1024;
++const MAX_PRECISION_TEXT: usize = 54 * 1024;
+ 
+ fn reading(byte: u8, input_bytes: bool) -> f64 {
+     f64::from(if !input_bytes && byte > 128 { byte.saturating_add(1) } else { byte }) / INPUT_VALUE_SCALE
+ }
+ 
+ type Curve<'a> = Option<&'a [(f64, f64)]>;
++pub(crate) struct ExactTablet([Option<Vec<(f64, f64)>>; CHANNELS]);
+ 
+ #[derive(Default)]
+ pub(crate) struct TabletData {
+@@ -51,7 +61,7 @@
+         Some(())
+     }
+ 
+-    pub(crate) fn apply(&self, appearance: &mut Appearance, input_bytes: bool) {
++    pub(crate) fn apply(&self, appearance: &mut Appearance, input_bytes: bool, original: Option<ExactTablet>) {
+         let points = |channel: usize, convert: fn(f64) -> f64| {
+             self.curves[channel]
+                 .as_ref()
+@@ -71,11 +81,13 @@
+                 .collect();
+             Some(AngleProfile { points })
+         };
+-        let pressure = pressure_profile(points(0, |v| v));
+-        let wheel = pressure_profile(points(1, |v| v));
+-        let tilt = pressure_profile(points(2, |v| 1.0 - v));
+-        let bearing = angle(3);
+-        let rotation = angle(4);
++        let exact = original.map_or_else(Default::default, |data| self.matching_exact(data, input_bytes));
++        let [pressure, wheel, tilt, bearing, rotation] = exact;
++        let pressure = pressure.map(|points| PressureProfile { points }).or_else(|| pressure_profile(points(0, |v| v)));
++        let wheel = wheel.map(|points| PressureProfile { points }).or_else(|| pressure_profile(points(1, |v| v)));
++        let tilt = tilt.map(|points| PressureProfile { points }).or_else(|| pressure_profile(points(2, |v| 1.0 - v)));
++        let bearing = bearing.map(|points| AngleProfile { points }).or_else(|| angle(3));
++        let rotation = rotation.map(|points| AngleProfile { points }).or_else(|| angle(4));
+         for item in &mut appearance.items {
+             if let AppearanceItem::Stroke(stroke) = item
+                 && stroke.brush.is_some()
+@@ -89,6 +101,35 @@
+         }
+     }
+ 
++    fn matching_exact(&self, original: ExactTablet, input_bytes: bool) -> [Option<Vec<(f64, f64)>>; CHANNELS] {
++        let mut curves = original.0;
++        let projected: [_; CHANNELS] = std::array::from_fn(|id| curves[id].as_deref().and_then(|points| encode_curve(id, points)));
++        if input_bytes {
++            for (id, curve) in curves.iter_mut().enumerate() {
++                if self.curves[id] != projected[id] {
++                    *curve = None;
++                }
++            }
++            return curves;
++        }
++
++        // An AI save and a later SVG export both serialize the native samples.
++        // Infer one save count for this path. An edited channel that does not
++        // share the other channels' serialization history keeps its new data.
++        let ranges: [_; CHANNELS] = std::array::from_fn(|id| save_range(projected[id].as_deref()?, self.curves[id].as_deref()?));
++        let saves = ranges
++            .iter()
++            .flatten()
++            .map(|range| *range.start())
++            .max_by_key(|saves| (ranges.iter().flatten().filter(|range| range.contains(saves)).count(), std::cmp::Reverse(*saves)));
++        for (index, stored) in curves.iter_mut().enumerate() {
++            if !saves.is_some_and(|count| ranges[index].as_ref().is_some_and(|range| range.contains(&count))) {
++                *stored = None;
++            }
++        }
++        curves
++    }
++
+     /// A path stores one set of curves shared by its brushed appearance rows.
+     pub(crate) fn for_object(node: &Node) -> Result<Option<Self>, ()> {
+         let mut common = None;
+@@ -146,6 +187,112 @@
+             }
+         }
+     }
++}
++
++/// On each save Adobe rounds `value * 255 / 256`: codes above 128 fall by one
++/// until they reach 128, and all other codes stay fixed. Return the possible
++/// save counts compatible with every byte in the current channel (127 means
++/// 127 or more). A changed position rules out the original curve.
++fn save_range(projected: &[[u8; 2]], observed: &[[u8; 2]]) -> Option<std::ops::RangeInclusive<u8>> {
++    if projected.len() != observed.len() {
++        return None;
++    }
++    let mut first = 1;
++    let mut last = 127;
++    for (&[t, original], &[at, value]) in projected.iter().zip(observed) {
++        if t != at {
++            return None;
++        }
++        if original <= 128 {
++            if value != original {
++                return None;
++            }
++        } else if (128..original).contains(&value) {
++            first = first.max(original - value);
++            if value > 128 {
++                last = last.min(original - value);
++            }
++        } else {
++            return None;
++        }
++    }
++    (first <= last).then_some(first..=last)
++}
++
++impl ExactTablet {
++    pub(crate) fn from_binary_block(data: &[u8]) -> Option<Self> {
++        if data.len() > MAX_PRECISION_BLOCK {
++            return None;
++        }
++        let mut encoded = Vec::with_capacity(data.len());
++        for line in data.split(|b| matches!(b, b'\r' | b'\n')) {
++            let line = line.trim_ascii();
++            if !line.is_empty() {
++                encoded.extend_from_slice(line.strip_prefix(b"%")?);
++            }
++        }
++        let text = crate::ps::ascii85_decode_within(std::str::from_utf8(&encoded).ok()?, MAX_PRECISION_TEXT)?;
++        Self::from_text(&text)
++    }
++
++    pub(crate) fn from_text(text: &[u8]) -> Option<Self> {
++        if text.len() > MAX_PRECISION_TEXT {
++            return None;
++        }
++        let bytes = crate::ps::ascii85_decode_within(std::str::from_utf8(text).ok()?, MAX_PRECISION_BYTES)?;
++        let mut rest = bytes.as_slice();
++        let mut curves: [Option<Vec<(f64, f64)>>; CHANNELS] = Default::default();
++        for curve in &mut curves {
++            let (len, after_len) = rest.split_first_chunk::<2>()?;
++            let len = usize::from(u16::from_le_bytes(*len));
++            if len > PressureProfile::MAX_POINTS {
++                return None;
++            }
++            let (points, after_points) = after_len.split_at_checked(len * POINT_SIZE)?;
++            rest = after_points;
++            if len > 0 {
++                *curve = Some(
++                    points
++                        .as_chunks::<POINT_SIZE>()
++                        .0
++                        .iter()
++                        .map(|point| {
++                            let ([at, value], []) = point.as_chunks::<8>() else { unreachable!() };
++                            (f64::from_le_bytes(*at), f64::from_le_bytes(*value))
++                        })
++                        .collect(),
++                );
++            }
++        }
++        rest.is_empty().then_some(Self(curves))
++    }
++}
++
++/// Store the original curves on the same artwork as the native samples. Long
++/// Illustrator String entries use the ASCII85 Binary dictionary representation.
++pub(crate) fn write_exact(dst: &mut String, appearance: &Appearance) {
++    let Some(stroke) = appearance.items.iter().find_map(|item| match item {
++        AppearanceItem::Stroke(s) if s.brush.is_some() && !s.paint.is_none() => Some(s),
++        _ => None,
++    }) else {
++        return;
++    };
++    let mut bytes = Vec::new();
++    for curve in stroke_curves(stroke) {
++        let points = curve.unwrap_or_default();
++        bytes.extend_from_slice(&(points.len() as u16).to_le_bytes());
++        for &(at, value) in points {
++            bytes.extend_from_slice(&at.to_le_bytes());
++            bytes.extend_from_slice(&value.to_le_bytes());
++        }
++    }
++    let text = crate::ps::ascii85(&bytes);
++    dst.push_str(PRECISION_BINARY);
++    dst.push('\n');
++    for line in crate::ps::ascii85(text.as_bytes()).lines() {
++        let _ = writeln!(dst, "%{line}");
++    }
++    let _ = writeln!(dst, "%_; /String ({PRECISION_KEY}) ,");
+ }
+ 
+ fn pressure_profile(points: Option<impl Iterator<Item = (f64, f64)>>) -> Option<PressureProfile> {
+diff --git a/crates/eps/src/import/ai/obj.rs b/crates/eps/src/import/ai/obj.rs
+--- a/crates/eps/src/import/ai/obj.rs
++++ b/crates/eps/src/import/ai/obj.rs
+@@ -293,6 +293,8 @@
+ #[derive(Clone, Debug, Default, PartialEq)]
+ pub(super) struct Obj {
+     pub ty: String,
++    /// Encoded data in a Binary dictionary, as offsets into the Illustrator stream.
++    pub binary: Option<std::ops::Range<usize>>,
+     /// Entries in order: the key (`None` in an array) and the values before it.
+     pub entries: Vec<(Option<String>, Vec<V>)>,
+     /// Values closed without a key.
+diff --git a/crates/eps/src/import/ai/read/document.rs b/crates/eps/src/import/ai/read/document.rs
+--- a/crates/eps/src/import/ai/read/document.rs
++++ b/crates/eps/src/import/ai/read/document.rs
+@@ -981,10 +981,36 @@
+ }
+ 
+ impl<'a> Reader<'a> {
++    fn read_tablet_precision(&self, data: &[V]) -> Option<crate::ai_tablet::ExactTablet> {
++        let [values @ .., V::Name(ty)] = data else { return None };
++        if ty != "String" {
++            return None;
++        }
++        if let [V::Obj(binary)] = values {
++            let range = binary.binary.as_ref()?;
++            return crate::ai_tablet::ExactTablet::from_binary_block(self.lex.slice(range.start, range.end));
++        }
++        let mut text = Vec::new();
++        for value in values {
++            let V::Str(part) = value else { return None };
++            if text.len() + part.len() > crate::ai_tablet::MAX_PRECISION_BLOCK {
++                return None;
++            }
++            text.extend_from_slice(part);
++        }
++        crate::ai_tablet::ExactTablet::from_text(&text)
++    }
++
+     /// An object's dictionary: its name (`AIArtName`, or the XML id `AI10_ArtUID`), the opacity
+     /// mask it may carry, and in a pattern's definition the mark of the tile's box
+     /// (`AIPattern_Editor_Backing_Tile_Rect`), which leaves that box out of the art.
+     pub(super) fn art_dictionary(&mut self, o: &Obj) {
++        if let Some(data) = o.get(crate::ai_tablet::PRECISION_KEY)
++            && let Some(id) = self.last_object().map(|node| node.id)
++            && self.pen_samples.as_ref().is_some_and(|(owner, samples)| *owner == id && samples.is_some())
++        {
++            self.tablet_exact = self.read_tablet_precision(data).map(|original| (id, original));
++        }
+         // The unpainted box that a pattern's definition marks as its tile's box isn't art.
+         if self.pattern.is_some()
+             && o.nums("AIPattern_Editor_Backing_Tile_Rect").first().copied() == Some(1.0)
+diff --git a/crates/eps/src/import/ai/read/ops.rs b/crates/eps/src/import/ai/read/ops.rs
+--- a/crates/eps/src/import/ai/read/ops.rs
++++ b/crates/eps/src/import/ai/read/ops.rs
+@@ -70,9 +70,12 @@
+                 // The end may be split across two lines: skip past its first copy, as it is written.
+                 let rest = self.lex.rest();
+                 let end = crate::import::lex::ascii85_end(rest).and_then(|e| rest.get(e)).unwrap_or(&b"~>"[..]);
++                let start = self.lex.offset();
+                 let data = self.lex.skip_past(end);
+                 if o.ty == "ForeignObject" {
+                     self.foreign_data = Some(data.to_vec());
++                } else if o.ty == "Binary" && data.len() <= crate::ai_tablet::MAX_PRECISION_BLOCK {
++                    o.binary = Some(start..self.lex.offset());
+                 }
+             }
+         }
+@@ -223,7 +226,7 @@
+     /// The operator `w`, but for the placed file it ends ([`Self::op`]).
+     #[inline(never)]
+     fn apply_op(&mut self, w: &str, hidden: bool) -> Result<(), String> {
+-        if w != "XD" {
++        if !matches!(w, "Xt" | "XD") {
+             self.tablet_hex = None;
+         }
+         if self.blend_record.is_some() {
+@@ -532,11 +535,17 @@
+                 }
+             }
+             "Xt" => {
+-                if let [V::Str(hex)] = vals.as_slice()
+-                    && self.after_object
+-                    && hex.len() <= crate::ai_tablet::MAX_HEX
+-                {
+-                    self.tablet_hex = Some(hex.clone());
++                if self.after_object {
++                    use crate::ai_tablet::MAX_HEX;
++                    let hex = match (self.tablet_hex.take(), vals.as_slice()) {
++                        (None, [V::Str(fragment)]) if !fragment.is_empty() && fragment.len() <= MAX_HEX => fragment.clone(),
++                        (Some(mut hex), [V::Str(fragment)]) if !hex.is_empty() && !fragment.is_empty() && fragment.len() <= MAX_HEX - hex.len() => {
++                            hex.extend_from_slice(fragment);
++                            hex
++                        }
++                        _ => Vec::new(),
++                    };
++                    self.tablet_hex = Some(hex);
+                 }
+             }
+             "XD" => self.pen_samples_op(&vals),
+@@ -917,6 +926,7 @@
+         // A style read here: the object, painted as it says, with the pen samples belonging to
+         // the editable path rather than the style definition or its drawn look.
+         let samples = self.pen_samples.take().filter(|(id, _)| *id == object.id);
++        let original = self.tablet_exact.take().filter(|(id, _)| *id == object.id).map(|(_, data)| data);
+         let unread_samples = samples
+             .as_ref()
+             .is_some_and(|(_, data)| data.is_none() || !matches!(&object.kind, NodeKind::Path { path, .. } if path.subpaths.len() == 1));
+@@ -950,7 +960,7 @@
+             )
+             .map(|mut appearance| {
+                 if let Some((_, Some(samples))) = samples.as_ref().filter(|_| !unread_samples) {
+-                    samples.apply(&mut appearance, self.tablet_input_bytes);
++                    samples.apply(&mut appearance, self.tablet_input_bytes, original);
+                 }
+                 // Strokes and effects at the document's scale, as the art (a Large Canvas copy's is scaled up).
+                 let k = space.determinant().abs().sqrt();
+diff --git a/crates/eps/src/import/ai/read.rs b/crates/eps/src/import/ai/read.rs
+--- a/crates/eps/src/import/ai/read.rs
++++ b/crates/eps/src/import/ai/read.rs
+@@ -742,13 +742,15 @@
+     /// drawn look (see [`Self::style_marker`]): the look of an object around them keeps them. They
+     /// stay in `hidden_ids`, by which a story also written plainly loses its copy on `%_` lines.
+     kept_type: HashSet<NodeId>,
+-    /// The hex string from `Xt` for the immediately following `XD`.
++    /// Consecutive `Xt` hex fragments for the following `XD`. Empty marks an invalid record.
+     tablet_hex: Option<Vec<u8>>,
+     /// VectorCraft wrote input bytes for Illustrator to load and then re-encode.
+     tablet_input_bytes: bool,
+     /// Samples on the last path. An invalid or unknown record keeps the drawn look of a
+     /// pen-driven brush.
+     pen_samples: Option<(NodeId, Option<crate::ai_tablet::TabletData>)>,
++    /// Original curves from the same path's artwork dictionary.
++    tablet_exact: Option<(NodeId, crate::ai_tablet::ExactTablet)>,
+     /// The gradient mesh being read (`/Mesh X!` … `/End X!`), and whether it started on a `%_` line.
+     mesh: Option<(super::mesh::MeshReader, bool)>,
+     /// [`Structure::mixed_inks`].
+@@ -1057,6 +1059,7 @@
+             tablet_hex: None,
+             tablet_input_bytes: false,
+             pen_samples: None,
++            tablet_exact: None,
+             group_ended: false,
+             mesh_ended: false,
+             layer_state: None,

@@ -7,7 +7,9 @@ let event = NSAppleEventDescriptor(eventClass: 0x6d697363, eventID: 0x446a784d, 
 let path = String(data:try JSONEncoder().encode(script),encoding:.utf8)!
 event.setParam(NSAppleEventDescriptor(string:"$.evalFile(new File(\(path)))"),forKeyword:keyDirectObject)
 do {
-  let reply = try event.sendEvent(options:[.waitForReply,.neverInteract],timeout:60)
+  let configured = ProcessInfo.processInfo.environment["VECTORCRAFT_AI_TEST_TIMEOUT"].flatMap(Double.init)
+  let timeout = configured.map { min(max($0, 1), 300) } ?? 60
+  let reply = try event.sendEvent(options:[.waitForReply,.neverInteract],timeout:timeout)
   guard let result=reply.paramDescriptor(forKeyword:keyDirectObject)?.stringValue else {print(reply);exit(1)}
   print(result)
 } catch {print(error);exit(1)}
