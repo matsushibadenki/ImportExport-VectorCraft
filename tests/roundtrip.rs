@@ -151,3 +151,292 @@ fn private_data_survives_in_chunks_but_never_overrides_changed_art() {
     assert_eq!(report.boards[0].name, "Changed");
     assert!(!fs::read_to_string(svg).unwrap().contains("aipgf"));
 }
+
+#[test]
+fn adobe_layer_scope_preserves_duplicate_hidden_and_empty_layers() {
+    use vectorcraft_doc::NodeKind;
+    use vectorcraft_illustrator::{decode_mode, encode_layout, layout::Layout};
+
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("illustrator.svg");
+    let file = tmp.path().join("layers.vectorcraft");
+    let dst = tmp.path().join("roundtrip.svg");
+    fs::write(
+        &src,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" id="Art__x2F__Layout" viewBox="0 0 300 150">
+          <g id="Notes"><rect x="20" y="10" width="10" height="10" fill="#e89510"/></g>
+          <g id="Notes_00000170274423259163287030000017163723018228276622_" display="none">
+            <rect x="40" y="10" width="10" height="10" fill="#63c4ba"/>
+          </g>
+          <g id="Empty" display="none"/>
+          <g id="Regular_Art"><rect x="60" y="10" width="10" height="10"/></g>
+        </svg>"##,
+    )
+    .unwrap();
+
+    let mut metadata = serde_json::json!({"boards":[],"layers":[
+        {"key":"/0","name":"Art / Layout","visible":true,"locked":false,"printable":true},
+        {"key":"/0/0","name":"Empty","visible":false,"locked":false,"printable":true},
+        {"key":"/0/1","name":"Notes","visible":false,"locked":true,"printable":true},
+        {"key":"/0/2","name":"Notes","visible":true,"locked":false,"printable":true}
+    ]});
+    let layout: Layout = serde_json::from_value(metadata.clone()).unwrap();
+    let info = encode_layout(&src, &file, layout, false, None).unwrap();
+    assert!(info.warnings.is_empty(), "{:?}", info.warnings);
+    let doc = vc::load(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(doc.layers.len(), 1);
+    assert_eq!(doc.layers[0].name.as_deref(), Some("Art / Layout"));
+    let children = doc.layers[0].children().unwrap();
+    assert_eq!(children.len(), 4);
+    assert_eq!(children[0].name.as_deref(), Some("Notes"));
+    assert_eq!(children[1].name.as_deref(), Some("Notes"));
+    assert!(children[0].visible && !children[1].visible && children[1].locked);
+    assert_eq!(children[1].children().unwrap().len(), 1);
+    assert!(
+        children[2].children().unwrap().is_empty(),
+        "placeholder escaped into output"
+    );
+    assert!(matches!(children[3].kind, NodeKind::Group { .. }));
+
+    let info = decode_mode(&file, &dst, false, false).unwrap();
+    let layout = info.layout.as_array().unwrap();
+    assert!(
+        layout
+            .iter()
+            .any(|entry| entry["name"] == "Notes" && entry["visible"] == false)
+    );
+    assert!(
+        layout
+            .iter()
+            .any(|entry| entry["name"] == "Empty" && entry["empty"] == true)
+    );
+
+    metadata["visible_only"] = true.into();
+    let layout: Layout = serde_json::from_value(metadata).unwrap();
+    encode_layout(&src, &file, layout, true, None).unwrap();
+    let doc = vc::load(&fs::read(file).unwrap()).unwrap();
+    let children = doc.layers[0].children().unwrap();
+    assert_eq!(children.len(), 2);
+    assert!(children.iter().all(|child| child.visible));
+    assert_eq!(children[0].name.as_deref(), Some("Notes"));
+}
+
+#[test]
+fn appearance_recovery_does_not_guess_between_overlapping_objects() {
+    use vectorcraft_color::BlendMode;
+    use vectorcraft_illustrator::{encode_layout, layout::Layout};
+
+    let tmp = tempdir().unwrap();
+    let input = tmp.path().join("overlap.svg");
+    let output = tmp.path().join("overlap.vectorcraft");
+    fs::write(
+        &input,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <rect x="10" y="10" width="30" height="25" fill="#aa1022"/>
+          <rect x="10" y="10" width="30" height="25" fill="#1133dd"/>
+        </svg>"##,
+    )
+    .unwrap();
+    let layout: Layout = serde_json::from_value(serde_json::json!({
+        "boards":[],
+        "appearances":[{"name":"","kind":"path","bounds":[10,10,40,35],"blend":"SCREEN","clip":false}]
+    }))
+    .unwrap();
+    let report = encode_layout(&input, &output, layout, false, None).unwrap();
+    assert_eq!(
+        report.warnings,
+        ["Kept SVG fallback for 1 object appearance records"]
+    );
+    let doc = vc::load(&fs::read(output).unwrap()).unwrap();
+    doc.walk(|node| assert_eq!(node.blend, BlendMode::Normal));
+}
+
+#[test]
+fn portable_opacity_mask_is_written_to_an_editable_illustrator_template() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use vectorcraft_illustrator::{decode_with_template, encode_layout, layout::Layout};
+
+    let tmp = tempdir().unwrap();
+    let svg = tmp.path().join("artwork.svg");
+    let native = tmp.path().join("artwork.vectorcraft");
+    let returned = tmp.path().join("returned.svg");
+    let template = tmp.path().join("returned.ait");
+    fs::write(&svg, include_str!("advanced-appearance.svg")).unwrap();
+    encode(&svg, &native, vec![], false).unwrap();
+    let info = decode_with_template(&native, &returned, false, false, Some(&template)).unwrap();
+    assert!(info.editable_ai && !info.native);
+    assert!(!returned.exists());
+
+    let bytes = fs::read(template).unwrap();
+    let data = vectorcraft_pdf::illustrator_data(&bytes, None).unwrap();
+    let (reopened, warnings) = vectorcraft_eps::ai_alone(&data).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let mut has_editable_mask = false;
+    reopened.walk(|node| has_editable_mask |= node.extras().mask.is_some());
+    assert!(has_editable_mask);
+
+    // Illustrator's editable SVG stores the same compressed bytes as separately
+    // padded CDATA blocks, without the marker used by the AI container.
+    let pgf = data.strip_prefix(b"%AI24_ZStandard_Data").unwrap();
+    let mut snapshot = r#"<i:aipgf i:pgfEncoding="zstd/base64" i:pgfVersion="24">"#.to_owned();
+    for block in pgf.chunks(25) {
+        snapshot.push_str(&format!("<![CDATA[{}]]>", STANDARD.encode(block)));
+    }
+    snapshot.push_str("</i:aipgf>");
+    let saved = tmp.path().join("snapshot.svg");
+    fs::write(&saved, snapshot).unwrap();
+    let report = encode_layout(&svg, &native, Layout::default(), false, Some(&saved)).unwrap();
+    assert!(report.editable_ai, "{:?}", report.warnings);
+}
+
+#[test]
+fn a_single_variable_stroke_and_solid_row_effects_survive_native_interchange() {
+    use std::sync::Arc;
+    use vectorcraft_doc::{Effect, WidthProfile};
+    use vectorcraft_illustrator::decode_with_template;
+
+    let tmp = tempdir().unwrap();
+    let svg = tmp.path().join("artwork.svg");
+    let file = tmp.path().join("artwork.vectorcraft");
+    let display = tmp.path().join("display.svg");
+    let template = tmp.path().join("artwork.ait");
+    fs::write(&svg, include_str!("live-appearance.svg")).unwrap();
+    encode(&svg, &file, vec![], false).unwrap();
+    let mut doc = vc::load(&fs::read(&file).unwrap()).unwrap();
+    let nodes = Arc::make_mut(&mut doc.layers[0]).children_mut().unwrap();
+    nodes.retain(|n| matches!(n.name.as_deref(), Some("Variable" | "Effects")));
+    let profile = WidthProfile {
+        points: vec![(0., 0.5, 0.75), (0.4, 0.25, 1.5), (1., 1., 0.5)],
+    };
+    let variable = Arc::make_mut(&mut nodes[0]);
+    variable.appearance.stroke_mut().unwrap().profile = Some(profile.clone());
+    let node = Arc::make_mut(&mut nodes[1]);
+    node.appearance.fill_mut().unwrap().effects.push(Effect {
+        id: "path.offsetPath".into(),
+        params: serde_json::json!({"offset": 4.5, "joins": "miter", "miterLimit": 4.0}),
+        visible: true,
+    });
+    node.appearance.stroke_mut().unwrap().effects.push(Effect {
+        id: "stylize.roundCorners".into(),
+        params: serde_json::json!({"radius": 9.0}),
+        visible: true,
+    });
+    vc::write_atomic(&file, &vc::save_file(&doc)).unwrap();
+    let report = decode_with_template(&file, &display, false, false, Some(&template)).unwrap();
+    assert!(report.editable_ai && report.layout.is_null());
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+    let program = vectorcraft_pdf::illustrator_data(&fs::read(template).unwrap(), None).unwrap();
+    let (restored, notes) = vectorcraft_eps::ai_alone(&program).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let layers = restored.layers[0].children().unwrap();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(
+        layers[0].appearance.stroke().unwrap().profile,
+        Some(profile)
+    );
+    let appearance = &layers[1].appearance;
+    assert!(appearance.effects.is_empty());
+    assert_eq!(appearance.fill().unwrap().effects[0].params["offset"], 4.5);
+    assert_eq!(
+        appearance.stroke().unwrap().effects[0].params["radius"],
+        9.0
+    );
+}
+
+#[test]
+fn recorded_pen_channels_survive_in_an_editable_template_path() {
+    use std::sync::Arc;
+    use vectorcraft_doc::{AngleProfile, NodeKind, PressureProfile};
+    use vectorcraft_illustrator::decode_with_template;
+
+    let tmp = tempdir().unwrap();
+    let svg = tmp.path().join("pen.svg");
+    let file = tmp.path().join("pen.vectorcraft");
+    let display = tmp.path().join("display.svg");
+    let template = tmp.path().join("pen.ait");
+    fs::write(
+        &svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 80"><path d="M20 40C60 10 110 70 160 40" fill="none" stroke="black"/></svg>"#,
+    )
+    .unwrap();
+    encode(&svg, &file, vec![], false).unwrap();
+    let mut doc = vc::load(&fs::read(&file).unwrap()).unwrap();
+    doc.unknown.insert(
+        "brushes".into(),
+        serde_json::json!([{
+            "name": "Test Nib", "type": "calligraphic", "angle": 0, "roundness": 65,
+            "size": 12, "variation": [30, 20, 5], "modes": ["rotation", "tilt", "pressure"]
+        }]),
+    );
+    let children = Arc::make_mut(&mut doc.layers[0]).children_mut().unwrap();
+    let input = Arc::make_mut(&mut children[0])
+        .appearance
+        .stroke_mut()
+        .unwrap();
+    input.brush = Some("Test Nib".into());
+    let profile = |values: [f64; 3]| {
+        let points = [0.0, 0.41, 1.0].into_iter().zip(values).collect();
+        PressureProfile { points }
+    };
+    input.pressure = Some(profile([0.25, 0.75, 0.4]));
+    input.wheel = Some(profile([0.1, 0.5, 0.7]));
+    input.tilt = Some(profile([0.8, 0.2, 0.6]));
+    input.bearing = Some(AngleProfile {
+        points: vec![(0.0, 150.0), (0.41, 175.0), (1.0, 210.0)],
+    });
+    input.rotation = Some(AngleProfile {
+        points: vec![(0.0, -80.0), (0.41, -30.0), (1.0, 75.0)],
+    });
+    let input = input.clone();
+    vc::write_atomic(&file, &vc::save_file(&doc)).unwrap();
+
+    let report = decode_with_template(&file, &display, false, false, Some(&template)).unwrap();
+    assert!(
+        report.editable_ai && report.warnings.is_empty(),
+        "{:?}",
+        report.warnings
+    );
+    let program = vectorcraft_pdf::illustrator_data(&fs::read(template).unwrap(), None).unwrap();
+    let (restored, notes) = vectorcraft_eps::ai_alone(&program).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let node = &restored.layers[0].children().unwrap()[0];
+    assert!(matches!(node.kind, NodeKind::Path { .. }));
+    let stroke = node.appearance.stroke().unwrap();
+    assert_eq!(stroke.brush, input.brush);
+
+    let compare = |actual: &[(f64, f64)], expected: &[(f64, f64)], tolerance: f64| {
+        assert_eq!(actual.len(), expected.len());
+        for ((t, v), (expected_t, expected_v)) in actual.iter().zip(expected) {
+            assert!(
+                (t - expected_t).abs() < 0.005,
+                "position {t} for {expected_t}"
+            );
+            assert!(
+                (v - expected_v).abs() < tolerance,
+                "value {v} for {expected_v}"
+            );
+        }
+    };
+    for (actual, expected) in [
+        (&stroke.pressure, &input.pressure),
+        (&stroke.wheel, &input.wheel),
+        (&stroke.tilt, &input.tilt),
+    ] {
+        compare(
+            &actual.as_ref().unwrap().points,
+            &expected.as_ref().unwrap().points,
+            0.006,
+        );
+    }
+    for (actual, expected) in [
+        (&stroke.bearing, &input.bearing),
+        (&stroke.rotation, &input.rotation),
+    ] {
+        compare(
+            &actual.as_ref().unwrap().points,
+            &expected.as_ref().unwrap().points,
+            1.6,
+        );
+    }
+}

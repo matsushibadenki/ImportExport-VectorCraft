@@ -11,7 +11,11 @@ assert(serialized.startsWith('ok:'),serialized);
 fs.writeFileSync('target/test-layout.txt',serialized);
 const layout=parseLayout(serialized.slice(3));
 assert.equal(layout.frames.filter(f=>f.rect).length,2);
-assert.equal(layout.layers.length,3);
+assert.equal(layout.layers.length,5);
+const formatted=layout.frames.find(f=>f.name==='body').typography;
+assert.equal(formatted.area.columns,2);
+assert.equal(formatted.paragraphs[1].justify,'RIGHT');
+assert.equal(formatted.runs[0].size,21);
 for (const native of [true,false]){
   const name=native?'roundtrip':'standard';
   const base='target/'+name;
@@ -20,6 +24,15 @@ for (const native of [true,false]){
   const info=JSON.parse(convert('decode',base+'.vectorcraft',base+'.svg','text'));
   assert.equal(info.native,native);
   assert.deepEqual(info.boards,layout.boards);
+  if (!native) {
+    const text=info.layout.find(item=>item.name==='body');
+    assert.equal(text.runs.map(run=>run.text).join(''),'A  文字\n二段落');
+    assert.equal(text.area.columns,2);
+    assert.equal(text.paragraphs[1].justify,'Right');
+    assert.equal(info.layout.filter(layer=>layer.name==='図形').length,2);
+    assert(info.layout.some(layer=>layer.name==='図形' && !layer.visible && layer.locked));
+    assert(info.layout.some(layer=>layer.name==='空のサブレイヤー' && layer.empty));
+  }
   fs.writeFileSync(base+'.jsx','#include "../illustrator/host.jsx"\nvar testName="'+name+'",info='+JSON.stringify(info)+';\n'+fs.readFileSync('tests/check.jsx','utf8'));
   const response=ai(base+'.jsx');
   console.log(name,response);

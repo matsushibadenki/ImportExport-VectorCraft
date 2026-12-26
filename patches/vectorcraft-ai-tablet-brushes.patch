@@ -1,0 +1,1200 @@
+diff --git a/crates/eps/src/ai_editing/tests.rs b/crates/eps/src/ai_editing/tests.rs
+--- a/crates/eps/src/ai_editing/tests.rs
++++ b/crates/eps/src/ai_editing/tests.rs
+@@ -14326,14 +14326,14 @@
+ /// Brushes the reader wouldn't read back as they are are left out with a warning, each on its own
+ /// beside a brush that comes back, and each changed from a brush that comes back by the one setting
+ /// that leaves it out: an Art brush whose art is a group with a fill of its own, a Scatter brush whose
+-/// art is a path without points, an Art brush whose art is a group without members, Pattern and Bristle
+-/// brushes, Art brushes overlapping, with a width that varies, in another direction or with guides
++/// art is a path without points, an Art brush whose art is a group without members, a Pattern brush
++/// with the Approximate fit, Art brushes overlapping, with a width that varies, in another direction or with guides
+ /// that leave no art between them, Art and Scatter brushes in Tints and Shades or Hue Shift, a
+ /// brush whose name holds a slash and a second brush of a name. A brush left out doesn't take its
+ /// name from a later one.
+ #[test]
+ fn brushes_the_reader_cant_read_are_left_out() {
+-    use vectorcraft_brush::{ArtBrush, ArtScale, Bristle, Brush, BrushKind, Colorization, Direction, PatternBrush, Variation};
++    use vectorcraft_brush::{ArtBrush, ArtScale, Bristle, Brush, BrushKind, Colorization, Direction, PatternBrush, PatternFit, Variation};
+     let lib = brush_library();
+     let keep = lib[0].clone();
+     let (BrushKind::Scatter(scatter), BrushKind::Art(art)) = (&lib[1].kind, &lib[2].kind) else { panic!("library") };
+@@ -14346,12 +14346,12 @@
+     let mut painted_group = brush_art_node();
+     painted_group.appearance = Appearance::basic(black_fill(), Paint::None, 0.0).into();
+     let empty_path = Node::path(vectorcraft_doc::NodeId(1), PathData::new(vec![]), Appearance::basic(black_fill(), Paint::None, 0.0));
++    let approximate = BrushKind::Pattern(PatternBrush { fit: PatternFit::Approximate, ..PatternBrush::default() });
+     let cases: Vec<(&str, BrushKind)> = vec![
+         ("painted group", art_with(&|a| a.art = painted_group.clone())),
+         ("empty path", BrushKind::Scatter(vectorcraft_brush::Scatter { art: empty_path.clone(), ..scatter.clone() })),
+         ("empty group", art_with(&|a| a.art = Node::group(vectorcraft_doc::NodeId(1), vec![]))),
+-        ("pattern", BrushKind::Pattern(PatternBrush::default())),
+-        ("bristle", BrushKind::Bristle(Bristle::default())),
++        ("approximate pattern", approximate.clone()),
+         ("overlap", art_with(&|a| a.overlap = true)),
+         ("width varies", art_with(&|a| a.width_mode = Some(Variation::Pressure))),
+         ("direction", art_with(&|a| a.direction = Direction::RightToLeft)),
+@@ -14383,7 +14383,7 @@
+     // Pattern brush, so it comes back as its drawn look.
+     let mut doc = Document::new(300.0, 200.0);
+     let x = Brush { name: "X".into(), ..keep.clone() };
+-    vectorcraft_brush::store(&mut doc, &[Brush { name: "X".into(), kind: BrushKind::Pattern(PatternBrush::default()) }, x.clone()]);
++    vectorcraft_brush::store(&mut doc, &[Brush { name: "X".into(), kind: approximate }, x.clone()]);
+     brushed(&mut doc, "X", (20.0, 50.0), (280.0, 60.0), 2.0);
+     let out = export_ai_editing(&doc, &opts()).unwrap();
+     assert!(out.warnings.iter().any(|w| w == writer::BRUSHES), "{:?}", out.warnings);
+@@ -14464,7 +14464,7 @@
+ /// what its art took is given back: a later brush whose art fits comes back.
+ #[test]
+ fn a_brush_whose_art_passes_the_object_limit_leaves_room_for_the_next() {
+-    use vectorcraft_brush::{ArtBrush, Brush, BrushKind};
++    use vectorcraft_brush::{ArtBrush, Brush, BrushKind, PatternBrush};
+     let squares = |n: u64| {
+         let block = |i: u64| {
+             let x = i as f64 * 10.0;
+@@ -14477,21 +14477,27 @@
+         Node::group(vectorcraft_doc::NodeId(100), (0..n).map(block).collect())
+     };
+     let art = |name: &str, n: u64| Brush { name: name.into(), kind: BrushKind::Art(ArtBrush { art: squares(n), ..ArtBrush::default() }) };
+-    let mut doc = Document::new(300.0, 200.0);
+-    vectorcraft_brush::store(&mut doc, &[art("Big", 6), art("Small", 2)]);
+-    let all = export_ai_editing(&doc, &opts()).unwrap();
+-    assert!(!all.warnings.iter().any(|w| w == writer::OBJECT_LIMIT), "{:?}", all.warnings);
+     let mut small = Document::new(300.0, 200.0);
+     vectorcraft_brush::store(&mut small, &[art("Small", 2)]);
+     let room = crate::import::objects_read(&export_ai_editing(&small, &opts()).unwrap().program).unwrap();
+-    let out = export_within(&doc, &opts(), room).unwrap();
+-    assert!(out.warnings.iter().any(|w| w == writer::OBJECT_LIMIT), "{:?}", out.warnings);
+-    assert!(crate::import::objects_read(&out.program).unwrap() <= room);
+-    let mut data = ZSTD_MARKER.to_vec();
+-    data.extend(ruzstd::encoding::compress_to_vec(out.program.as_slice(), ruzstd::encoding::CompressionLevel::Fastest));
+-    let back = crate::ai_alone(&data).unwrap().0;
+-    let names: Vec<String> = vectorcraft_brush::library(&back).into_iter().map(|b| b.name).collect();
+-    assert_eq!(names, ["Small"]);
++    let pattern = Brush {
++        name: "Big Pattern".into(),
++        kind: BrushKind::Pattern(PatternBrush { side: squares(1), outer_corner: Some(squares(6)), ..PatternBrush::default() }),
++    };
++    for big in [art("Big", 6), pattern] {
++        let mut doc = Document::new(300.0, 200.0);
++        vectorcraft_brush::store(&mut doc, &[big, art("Small", 2)]);
++        let all = export_ai_editing(&doc, &opts()).unwrap();
++        assert!(!all.warnings.iter().any(|w| w == writer::OBJECT_LIMIT || w == writer::BRUSHES), "{:?}", all.warnings);
++        let out = export_within(&doc, &opts(), room).unwrap();
++        assert!(out.warnings.iter().any(|w| w == writer::OBJECT_LIMIT), "{:?}", out.warnings);
++        assert!(crate::import::objects_read(&out.program).unwrap() <= room);
++        let mut data = ZSTD_MARKER.to_vec();
++        data.extend(ruzstd::encoding::compress_to_vec(out.program.as_slice(), ruzstd::encoding::CompressionLevel::Fastest));
++        let back = crate::ai_alone(&data).unwrap().0;
++        let names: Vec<String> = vectorcraft_brush::library(&back).into_iter().map(|b| b.name).collect();
++        assert_eq!(names, ["Small"]);
++    }
+ }
+ 
+ /// A graphic style with a brushed stroke, which is left out, takes no room from the layers' objects:
+@@ -14565,8 +14571,7 @@
+ }
+ 
+ /// A path with one of a new document's brushes writes the brushes the reader reads, and keeps its
+-/// brush. The new document's Pattern brushes and its Bristle brushes are left out with a warning,
+-/// so the file opens without them.
++/// brush. The Diamonds pattern brush uses Add Space, so it is left out with a warning.
+ #[test]
+ fn a_new_documents_brush_on_a_path_writes_the_brushes() {
+     let mut doc = Document::new(300.0, 200.0);
+@@ -14576,7 +14581,7 @@
+     let back = read_back(&doc);
+     let n = &back.layers[0].children().unwrap()[0];
+     assert_eq!(n.appearance.stroke().and_then(|s| s.brush.as_deref()), Some("3 pt. Round"));
+-    let left_out = ["Chain", "Stitches", "Diamonds", "Bristle Round", "Bristle Flat Fan"];
++    let left_out = ["Diamonds"];
+     let want: Vec<&str> = vectorcraft_brush::defaults().iter().map(|b| b.name.as_str()).filter(|n| !left_out.contains(n)).collect();
+     let lib = vectorcraft_brush::library(&back);
+     assert_eq!(lib.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), want);
+diff --git a/crates/eps/src/ai_editing/writer/brushes.rs b/crates/eps/src/ai_editing/writer/brushes.rs
+--- a/crates/eps/src/ai_editing/writer/brushes.rs
++++ b/crates/eps/src/ai_editing/writer/brushes.rs
+@@ -4,8 +4,8 @@
+ //! Each brush is a plug-in object (`%AI8_BeginPluginObject`, the plug-in's name, the brush's name,
+ //! its parameters as strings that `-` continues and `.` ends, `%AI8_EndPluginObject`), after the
+ //! brush manager's order of them all, in a non-printing block after the symbols. The art of a
+-//! Scatter or Art brush is a `%AI8_BeginBrushPattern` section (its name; a group of the art's frame,
+-//! an unpainted rectangle at the art's geometric bounds, and the art, or the art alone when it has no
++//! Scatter, Art or Pattern brush is kept in `%AI8_BeginBrushPattern` sections (the section name,
++//! an optional group with an unpainted frame rectangle, and the art, or the art alone when it has no
+ //! width or height; its end) in a non-printing block before the symbols. Each brush is checked with
+ //! the reader's own reading ([`crate::import::read_brush_object`]) before it is written: one the
+ //! reader would read as another brush is left out.
+@@ -14,8 +14,10 @@
+ use std::fmt::Write;
+ use std::sync::Arc;
+ 
+-use craft_geom::{Affine, PathData, SubPath};
+-use vectorcraft_brush::{ArtBrush, ArtScale, Brush, BrushKind, Calligraphic, Colorization, Direction, Scatter, Variation};
++use craft_geom::{Affine, PathData, Rect, SubPath};
++use vectorcraft_brush::{
++    ArtBrush, ArtScale, Bristle, Brush, BrushKind, Calligraphic, Colorization, Direction, PatternBrush, PatternFit, Scatter, Variation,
++};
+ use vectorcraft_color::{BlendMode, Paint};
+ use vectorcraft_doc::{Appearance, AppearanceItem, Node, NodeId, NodeKind, StrokeLayer};
+ 
+@@ -23,7 +25,7 @@
+ use crate::ai_ops;
+ use crate::ps;
+ 
+-pub(in crate::ai_editing) const BRUSHES: &str = "Pattern and Bristle brushes, Art brushes that don't run their art from left to right, that overlap or whose width follows the pen, Scatter and Art brushes in Tints and Shades or Hue Shift, brushes whose art or its opacity masks' art holds an empty path or group or more than paths, compound paths and groups with one solid fill and one plain stroke each, or opacity masks on a compound path's members or more than seven deep in one another's art, brushes whose names hold a slash or repeat an earlier brush's name, brushes that would open with other settings, brushes past the number or the amount of art one file's brushes can hold, and every brush on a large canvas are left out of the Brushes panel in the editing data for other apps";
++pub(in crate::ai_editing) const BRUSHES: &str = "Brushes with unsupported settings or tile artwork, brushes whose names hold a slash or repeat an earlier brush's name, brushes past the number or art limits, and brushes on a large canvas are left out of the Illustrator Brushes panel";
+ 
+ /// Most brushes written (the reader's limit).
+ const MAX_BRUSHES: usize = 4096;
+@@ -37,16 +39,16 @@
+     pub plugin: &'static str,
+     pub params: String,
+     /// The art its parameters name, as the reader reads it.
+-    pub art: Option<Node>,
++    pub art: Vec<(String, Node)>,
+     /// Its art section to write ([`Writer::brush_blocks`] writes it).
+-    section: Option<SectionArt>,
++    sections: Vec<SectionArt>,
+     /// A path whose art style names it at its own settings is read with the brush on its stroke.
+     pub live: bool,
+ }
+ 
+ /// A brush's art section to write: its name, the art and the space it is written in
+ /// ([`Writer::brush_art_section`]).
+-type SectionArt = (String, Node, Affine);
++type SectionArt = (String, Node, Option<Rect>);
+ 
+ /// The brushes written and their art.
+ #[derive(Default)]
+@@ -123,10 +125,13 @@
+ 
+ /// A Scatter brush's parameters, its art the section `art`: `None` for a colorization the reader
+ /// doesn't read.
+-fn scatter_params(s: &Scatter, art: &str) -> Option<String> {
++fn scatter_settings(s: &Scatter) -> Option<[f64; 15]> {
++    if s.hue_jitter != 0.0 || s.saturation_jitter != 0.0 || s.brightness_jitter != 0.0 {
++        return None;
++    }
+     let f = |v: f64| v / 100.0;
+     let m = s.modes().map(code);
+-    let numbers = [
++    Some([
+         colorization_code(s.colorization)?,
+         f(s.size.0),
+         f(s.size.1),
+@@ -142,8 +147,36 @@
+         m[3],
+         f64::from(u8::from(s.rotation_relative_to_path)),
+         0.0,
+-    ];
+-    Some(format!("2 /{art}/ 5 0 0 0 / {}", nums6(&numbers)))
++    ])
++}
++
++fn pattern_settings(b: &PatternBrush) -> Option<[f64; 14]> {
++    if b.fit != PatternFit::Stretch || b.outer_source.is_some() || b.inner_source.is_some() || b.scale_mode == Some(Variation::Random) {
++        return None;
++    }
++    let low = b.scale / 100.0;
++    let high = b.scale_range().1 / 100.0;
++    let flag = |on| f64::from(u8::from(on));
++    Some([
++        colorization_code(b.colorization)?,
++        low,
++        b.spacing / 100.0,
++        1.0,
++        flag(b.flip_along),
++        flag(b.flip_across),
++        0.0,
++        low,
++        high,
++        code(b.scale_mode.unwrap_or(Variation::Fixed)),
++        0.0,
++        0.0,
++        0.0,
++        0.0,
++    ])
++}
++
++fn bristle_values(b: &Bristle) -> [f64; 6] {
++    [b.stiffness / 100.0, b.thickness / 100.0, b.density / 100.0, b.opacity / 100.0, b.length / 100.0, b.size * (25.4 / 72.0)]
+ }
+ 
+ /// An Art brush's settings as its parameters' numbers 2 to 15 give them and a brushed stroke's filter
+@@ -204,6 +237,38 @@
+     ("EndSegmentLength", "Real"),
+     ("FoldAdjustment", "Bool"),
+ ];
++
++const SCATTER_SETTINGS: [(&str, &str); 14] = [
++    ("Colorization", "Int"),
++    ("MinScaling", "Real"),
++    ("MaxScaling", "Real"),
++    ("ScalingDependsOn", "Int"),
++    ("MinSpacing", "Real"),
++    ("MaxSpacing", "Real"),
++    ("SpacingDependsOn", "Int"),
++    ("MinDispersion", "Real"),
++    ("MaxDispersion", "Real"),
++    ("DispersionDependsOn", "Int"),
++    ("MinRotation", "Real"),
++    ("MaxRotation", "Real"),
++    ("RotationDependsOn", "Int"),
++    ("RotationRelativeTo", "Int"),
++];
++
++const BRISTLE_SETTINGS: [(&str, &str); 6] = [
++    ("brush_stiffness", "Real"),
++    ("brush_thickness", "Real"),
++    ("brush_density", "Real"),
++    ("opacity", "Real"),
++    ("brush_length", "Real"),
++    ("brush_size", "Real"),
++];
++
++fn write_settings(dst: &mut String, keys: &[(&str, &str)], values: impl IntoIterator<Item = f64>) {
++    for ((key, kind), value) in keys.iter().zip(values) {
++        let _ = writeln!(dst, "{} /{kind} ({key}) ,", nums6(&[value]));
++    }
++}
+ 
+ /// An Art brush's parameters, its art the section `art`: `None` for options the reader doesn't read
+ /// ([`art_settings`]).
+@@ -334,7 +399,29 @@
+                 s.art = none();
+             }
+             BrushKind::Art(a) => a.art = none(),
+-            BrushKind::Pattern(_) | BrushKind::Bristle(_) => {}
++            BrushKind::Pattern(p) => {
++                // Illustrator stores the frame separately from the marks. In a VectorCraft
++                // brush such as Stitches, an invisible spacer can supply the same bounds.
++                p.side_frame = p.side_frame.or_else(|| p.side.geometric_bounds());
++                p.side = none();
++                for (tile, frame) in [
++                    (&mut p.outer_corner, &mut p.outer_corner_frame),
++                    (&mut p.inner_corner, &mut p.inner_corner_frame),
++                    (&mut p.start, &mut p.start_frame),
++                    (&mut p.end, &mut p.end_frame),
++                ] {
++                    if let Some(art) = tile {
++                        *frame = frame.or_else(|| art.geometric_bounds());
++                        *art = none();
++                    }
++                }
++                let (low, high) = p.scale_range();
++                let varies = p.scale_mode.is_some_and(Variation::follows_pen);
++                p.scale_mode = p.scale_mode.filter(|_| varies);
++                p.scale_max = varies.then_some(high);
++                p.scale = low;
++            }
++            BrushKind::Bristle(_) => {}
+         }
+         serde_json::to_value(&b).unwrap_or(serde_json::Value::Null)
+     };
+@@ -387,8 +474,8 @@
+             }
+         }
+         // Read together, as one file's: the reader copies only so much art into one file's brushes.
+-        let objects: Vec<(&str, &str, &str, Option<&Node>)> =
+-            self.brush_set.written.iter().map(|b| (b.plugin, b.brush.name.as_str(), b.params.as_str(), b.art.as_ref())).collect();
++        let objects: Vec<(&str, &str, &str, &[(String, Node)])> =
++            self.brush_set.written.iter().map(|b| (b.plugin, b.brush.name.as_str(), b.params.as_str(), b.art.as_slice())).collect();
+         let kept = crate::import::brushes_kept(&objects);
+         if kept.iter().any(|k| !k) {
+             self.brush_set.left_out = true;
+@@ -402,48 +489,68 @@
+     /// an Art brush in version 14 data, whose older form holds fewer settings.
+     fn brush_out(&mut self, b: &Brush) -> Option<BrushOut> {
+         let plugin = crate::import::brush_plugin_name(&b.kind);
+-        let section = format!("Brush Art {}", self.brush_set.sections + 1);
+-        // The art as the reader reads it: a section is read with y down, and a Scatter or Art
+-        // brush's art is turned over after that (its section's y up is down the page in each
+-        // Scatter copy and the right of the path in Art).
+-        let (params, art) = match &b.kind {
+-            BrushKind::Calligraphic(c) => (calligraphic_params(c), None),
+-            BrushKind::Scatter(s) => (scatter_params(s, &section)?, Some((s.art.clone(), Affine::IDENTITY))),
+-            BrushKind::Art(_) if self.v14 => return None,
+-            BrushKind::Art(a) => (art_params(a, &section)?, Some((a.art.clone(), Affine::IDENTITY))),
+-            BrushKind::Pattern(_) | BrushKind::Bristle(_) => return None,
++        let mut sections = Vec::new();
++        let mut section = |art: &Node, frame: Option<Rect>| {
++            let name = format!("Brush Art {}", self.brush_set.sections + sections.len() + 1);
++            sections.push((name.clone(), art.clone(), frame));
++            name
+         };
+-        let read_art = match &art {
+-            Some((a, to_section)) => {
+-                if !plain_art(a) {
++        let params = match &b.kind {
++            BrushKind::Calligraphic(c) => calligraphic_params(c),
++            BrushKind::Scatter(s) => {
++                let art = section(&s.art, None);
++                format!("2 /{art}/ 0 1 / {}", nums6(&scatter_settings(s)?))
++            }
++            BrushKind::Art(_) | BrushKind::Pattern(_) | BrushKind::Bristle(_) if self.v14 => return None,
++            BrushKind::Art(a) => art_params(a, &section(&a.art, None))?,
++            BrushKind::Pattern(p) => {
++                let [side, outer, inner, start, end] = [
++                    (Some(&p.side), p.side_frame),
++                    (p.outer_corner.as_ref(), p.outer_corner_frame),
++                    (p.inner_corner.as_ref(), p.inner_corner_frame),
++                    (p.start.as_ref(), p.start_frame),
++                    (p.end.as_ref(), p.end_frame),
++                ]
++                .map(|(art, frame)| art.map_or_else(String::new, |art| section(art, frame)));
++                format!("2 / {side}/ {outer}/ {inner}/ {start}/ {end}/ 0 0/ 0 0 / 1 {}", nums6(&pattern_settings(p)?))
++            }
++            BrushKind::Bristle(b) => {
++                format!("0 4 {} {} {}", nums6(&bristle_values(b)), crate::import::BRISTLE_LIBRARY, crate::import::bristle_model(b.shape))
++            }
++        };
++        let read_art = sections
++            .iter()
++            .map(|(name, art, frame)| {
++                if !plain_art(art) {
+                     return None;
+                 }
+-                let mut read = a.clone();
+-                if *to_section == Affine::IDENTITY {
+-                    crate::import::turn_brush_art_over(&mut read);
++                let mut read = art.clone();
++                as_read(&mut read);
++                // The section is read with y down. The brush reader turns the art over again.
++                crate::import::turn_brush_art_over(&mut read);
++                if let Some(frame) = frame {
++                    let rect = Rect::new(frame.x0, -frame.y1, frame.x1, -frame.y0);
++                    let frame = Node::path(NodeId(0), craft_geom::shapes::rectangle(rect), Appearance::default());
++                    read = Node::group(NodeId(0), vec![Arc::new(frame), Arc::new(read)]);
+                 }
+-                as_read(&mut read);
+-                Some(read)
+-            }
+-            None => None,
+-        };
+-        let read = crate::import::read_brush_object(plugin, &b.name, &params, read_art.as_ref())?;
++                Some((name.clone(), read))
++            })
++            .collect::<Option<Vec<_>>>()?;
++        let read = crate::import::read_brush_object(plugin, &b.name, &params, &read_art)?;
+         if !same_settings(&read.brush, b) {
+             return None;
+         }
+-        if art.is_some() {
+-            self.brush_set.sections += 1;
+-        }
+-        let section = art.map(|(a, to_section)| (section, a, to_section));
+-        Some(BrushOut { brush: b.clone(), plugin, params, art: read_art, section, live: read.live })
+-    }
+-
+-    /// A brush's art section `name`: `art` written with `to_section` taking the document's space to
+-    /// the section's (y up), from the state a definition starts in. Its objects are counted as the
++        self.brush_set.sections += sections.len();
++        Some(BrushOut { brush: b.clone(), plugin, params, art: read_art, sections, live: read.live })
++    }
++
++    /// A brush's art section in y-up coordinates, with its explicit frame or the bounds of
++    /// the art as the frame. Its objects are counted as the
+     /// reader counts them ([`Self::take_objects`]: the group, the frame and the art). `None` when
+     /// writing it warns: what it took is given back, and when it didn't fit within the object limit,
+     /// the limit's warning is kept.
+-    fn brush_art_section(&mut self, name: &str, art: &Node, to_section: Affine) -> Option<String> {
++    fn brush_art_section(&mut self, name: &str, art: &Node, frame: Option<Rect>) -> Option<String> {
++        let to_section = Affine::IDENTITY;
+         let before = self.charges();
+         // The art's own warnings, apart from those the document already has (a warning is kept once).
+         let warnings = std::mem::take(&mut self.warnings);
+@@ -465,8 +572,8 @@
+         self.state(false, false);
+         // The art in a group after its frame, an unpainted rectangle around it. Art without width or
+         // height (a straight line) is written alone: the reader keeps a frame of no area as art.
+-        let frame = art
+-            .geometric_bounds()
++        let frame = frame
++            .or_else(|| art.geometric_bounds())
+             .filter(|b| b.width() > 0.0 && b.height() > 0.0)
+             .and_then(|b| craft_geom::shapes::rectangle(b).subpaths.first().cloned());
+         match frame {
+@@ -505,7 +612,6 @@
+             }
+             return None;
+         }
+-        self.keep_since(before);
+         Some(format!("%AI8_BeginBrushPattern\n{}\n{text}%AI8_EndBrushPattern\n", ps::bytes(name.as_bytes())))
+     }
+ 
+@@ -522,6 +628,11 @@
+         self.brush_set();
+         let (plugin, kind) = self.live_brush(name).map(|b| (b.plugin, b.brush.kind.clone()))?;
+         if !matches!(st.paint, Paint::Solid { .. }) || st.overprint || !ai_ops::dash_fits(st) {
++            return None;
++        }
++        if matches!(&kind, BrushKind::Scatter(_) | BrushKind::Pattern(_) | BrushKind::Bristle(_))
++            && (st.pressure.is_some() || st.tilt.is_some() || st.bearing.is_some() || st.rotation.is_some() || st.wheel.is_some())
++        {
+             return None;
+         }
+         let ops = self.color_ops(&st.paint, true);
+@@ -543,12 +654,24 @@
+             }
+             BrushKind::Art(a) => {
+                 d.push_str("15 /Int (Adobe Effect Expand Before Version) ,\n"); // brand-ok: the entry's name in the files
+-                for ((key, kind), value) in ART_SETTINGS.iter().zip(art_settings(a)?) {
+-                    let _ = writeln!(d, "{} /{kind} ({key}) ,", nums6(&[value]));
+-                }
++                write_settings(&mut d, &ART_SETTINGS, art_settings(a)?);
+                 "(Art Brush) /Title ,\n"
+             }
+-            _ => return None,
++            BrushKind::Scatter(scatter) => {
++                write_settings(&mut d, &SCATTER_SETTINGS, scatter_settings(scatter)?);
++                "(ScatterBrushTool.aip) /PluginFileName ,\n(Scatter Brush Tool) /Title ,\n"
++            }
++            BrushKind::Pattern(pattern) => {
++                write_settings(&mut d, &ART_SETTINGS, pattern_settings(pattern)?);
++                "(ArtOnPathBrushTool.aip) /PluginFileName ,\n(Pattern Brush) /Title ,\n"
++            }
++            BrushKind::Bristle(bristle) => {
++                write_settings(&mut d, &BRISTLE_SETTINGS, bristle_values(bristle));
++                let _ = writeln!(d, "({}) /String (library_id) ,", crate::import::BRISTLE_LIBRARY);
++                let _ = writeln!(d, "({}) /String (model_id) ,", crate::import::bristle_model(bristle.shape));
++                d.push_str("1 /Int (debug_output_kind) ,\n");
++                "(dBrushTool.aip) /PluginFileName ,\n(dBrush) /Title ,\n"
++            }
+         };
+         super::styles::basic(s, plugin, true, visible);
+         s.push_str(title);
+@@ -572,8 +695,8 @@
+         let Some(parsed) = self.styles.parsed.get(text) else { return false };
+         let written = &self.brush_set.written;
+         let read = self.brush_set.read.get_or_insert_with(|| {
+-            let brushes: Vec<(&str, &str, &str, Option<&Node>)> =
+-                written.iter().map(|b| (b.plugin, b.brush.name.as_str(), b.params.as_str(), b.art.as_ref())).collect();
++            let brushes: Vec<(&str, &str, &str, &[(String, Node)])> =
++                written.iter().map(|b| (b.plugin, b.brush.name.as_str(), b.params.as_str(), b.art.as_slice())).collect();
+             crate::import::BrushesRead::new(&brushes)
+         });
+         read.style_reads(parsed)
+@@ -593,13 +716,23 @@
+         // doesn't fit is left out; a path written with it on its stroke opens as its drawn look.
+         let mut sections = String::new();
+         for mut b in std::mem::take(&mut self.brush_set.written) {
+-            if let Some((name, art, to_section)) = b.section.take() {
+-                let Some(text) = self.brush_art_section(&name, &art, to_section) else {
+-                    self.brush_set.left_out = true;
+-                    continue;
++            let before = self.charges();
++            let mut brush_sections = String::new();
++            let mut complete = true;
++            for (name, art, frame) in std::mem::take(&mut b.sections) {
++                let Some(text) = self.brush_art_section(&name, &art, frame) else {
++                    complete = false;
++                    break;
+                 };
+-                sections.push_str(&text);
+-            }
++                brush_sections.push_str(&text);
++            }
++            if !complete {
++                self.give_back(before, &brush_sections);
++                self.brush_set.left_out = true;
++                continue;
++            }
++            self.keep_since(before);
++            sections.push_str(&brush_sections);
+             self.brush_set.written.push(b);
+         }
+         if self.brush_set.left_out {
+diff --git a/crates/eps/src/import/ai/brush.rs b/crates/eps/src/import/ai/brush.rs
+--- a/crates/eps/src/import/ai/brush.rs
++++ b/crates/eps/src/import/ai/brush.rs
+@@ -60,8 +60,8 @@
+ use std::collections::{HashMap, HashSet};
+ use std::sync::Arc;
+ 
+-use kurbo::Affine;
+-use vectorcraft_brush::{ArtBrush, ArtScale, Bristle, Brush, BrushKind, Calligraphic, Colorization, Scatter, Variation};
++use kurbo::{Affine, Rect};
++use vectorcraft_brush::{ArtBrush, ArtScale, Bristle, BristleShape, Brush, BrushKind, Calligraphic, Colorization, PatternBrush, Scatter, Variation};
+ use vectorcraft_color::Paint;
+ use vectorcraft_doc::{AppearanceItem, Node, NodeKind, Scaling};
+ 
+@@ -135,11 +135,10 @@
+         art: String,
+         settings: Option<ArtSettings>,
+     },
+-    /// The five art sections the brush names, in its order (which is which tile isn't known), and
+-    /// its scale (%).
++    /// Side, outer corner, inner corner, start and end tile, in Illustrator's file order.
+     Pattern {
+         tiles: [Option<String>; 5],
+-        scale: f64,
++        settings: Option<ArtSettings>,
+     },
+     Bristle(Bristle),
+ }
+@@ -247,8 +246,102 @@
+ pub(super) enum PathBrush {
+     Calligraphic(Calligraphic),
+     Art(ArtSettings),
+-}
+-
++    Scatter(ScatterSettings),
++    Pattern(ArtSettings),
++    Bristle(Bristle),
++}
++
++impl PathBrush {
++    pub(super) fn follows_pen(&self) -> bool {
++        match self {
++            Self::Calligraphic(c) => c.modes().iter().zip(c.variation).any(|(mode, value)| mode.follows_pen() && value != 0.0),
++            Self::Scatter(settings) => [3, 6, 9, 12].into_iter().any(|i| variation(settings[i]).is_some_and(Variation::follows_pen)),
++            Self::Art(settings) | Self::Pattern(settings) => variation(settings[9]).is_some_and(Variation::follows_pen),
++            Self::Bristle(_) => true,
++        }
++    }
++}
++
++pub(crate) const BRISTLE_LIBRARY: &str = "AI_BristleBrushLibary_CS5";
++const BRISTLE_MODELS: [(&str, BristleShape); 10] = [
++    ("01_Round_Point", BristleShape::RoundPoint),
++    ("02_Round_Blunt", BristleShape::RoundBlunt),
++    ("03_Round_Curve", BristleShape::RoundCurve),
++    ("04_Round_Angle", BristleShape::RoundAngle),
++    ("05_Round_Fan", BristleShape::RoundFan),
++    ("06_Flat_Point", BristleShape::FlatPoint),
++    ("07_Flat_Blunt", BristleShape::FlatBlunt),
++    ("08_Flat_Curve", BristleShape::FlatCurve),
++    ("09_Flat_Angle", BristleShape::FlatAngle),
++    ("10_Flat_Fan", BristleShape::FlatFan),
++];
++
++pub(crate) fn bristle_model(shape: BristleShape) -> &'static str {
++    BRISTLE_MODELS.iter().find(|(_, s)| *s == shape).map_or("", |(model, _)| *model)
++}
++
++pub(super) fn bristle_shape(model: &str) -> Option<BristleShape> {
++    BRISTLE_MODELS.iter().find(|(id, _)| *id == model).map(|(_, shape)| *shape)
++}
++
++pub(super) type ScatterSettings = [f64; 15];
++
++fn scatter_options(s: &ScatterSettings) -> Option<Scatter> {
++    let [colorization, a, b, size_mode, c, d, spacing_mode, e, f, dispersion_mode, g, h, rotation_mode, relative, tail] = *s;
++    let colorization = colorization_value(colorization)?;
++    let modes = [variation(size_mode)?, variation(spacing_mode)?, variation(dispersion_mode)?, variation(rotation_mode)?];
++    let rotation_relative_to_path = switch(relative)?;
++    (tail == 0.0).then_some(Scatter {
++        size: (a * 100.0, b * 100.0),
++        spacing: (c * 100.0, d * 100.0),
++        scatter: (e * 100.0, f * 100.0),
++        rotation: (g, h),
++        modes: Some(modes),
++        rotation_relative_to_path,
++        colorization,
++        ..Scatter::default()
++    })
++}
++
++fn switch(v: f64) -> Option<bool> {
++    match v {
++        0.0 => Some(false),
++        1.0 => Some(true),
++        _ => None,
++    }
++}
++
++fn colorization_value(v: f64) -> Option<Colorization> {
++    match v {
++        0.0 => Some(Colorization::None),
++        1.0 => Some(Colorization::Tints),
++        _ => None,
++    }
++}
++
++fn pattern_options(s: &ArtSettings) -> Option<PatternBrush> {
++    let [colorization, scale, spacing, adjustment, along, across, proportional, low, high, depends, segmented, start, end, fold] = *s;
++    let mode = variation(depends)?;
++    let fit = match adjustment {
++        1.0 => vectorcraft_brush::PatternFit::Stretch,
++        _ => return None,
++    };
++    if proportional != 0.0 || segmented != 0.0 || start != 0.0 || end != 0.0 || fold != 0.0 || mode == Variation::Random {
++        return None;
++    }
++    let scale_mode = mode.follows_pen().then_some(mode);
++    Some(PatternBrush {
++        colorization: colorization_value(colorization)?,
++        scale: 100.0 * if scale_mode.is_some() { low } else { scale },
++        spacing: spacing * 100.0,
++        fit,
++        flip_along: switch(along)?,
++        flip_across: switch(across)?,
++        scale_mode,
++        scale_max: scale_mode.map(|_| high * 100.0),
++        ..PatternBrush::default()
++    })
++}
+ /// Does an Art brush draw `art` as the file does? It bends paths in solid colors: other objects
+ /// are left out of the pieces, a gradient or pattern stays where it was and takes no color from the
+ /// stroke, an effect isn't bent with its path, a stroke's outline isn't stretched along it, and art
+@@ -304,6 +397,33 @@
+                         && opens_live(d, *length)
+                         && opens_live(s, *length)
+                 })
++        }
++        (DraftKind::Scatter { brush, .. }, PathBrush::Scatter(s)) => scatter_options(s).is_some_and(|copy| {
++            brush.values().iter().zip(copy.values()).all(|(&(a, b), (c, d))| close(a, c) && close(b, d))
++                && brush.modes() == copy.modes()
++                && brush.colorization == copy.colorization
++                && brush.rotation_relative_to_path == copy.rotation_relative_to_path
++        }),
++        (DraftKind::Pattern { settings: Some(d), .. }, PathBrush::Pattern(s)) => pattern_options(s).is_some_and(|copy| {
++            pattern_options(d).is_some_and(|brush| {
++                close(brush.scale, copy.scale)
++                    && close(brush.spacing, copy.spacing)
++                    && close(brush.scale_max.unwrap_or(brush.scale), copy.scale_max.unwrap_or(copy.scale))
++                    && brush.scale_mode == copy.scale_mode
++                    && brush.fit == copy.fit
++                    && brush.colorization == copy.colorization
++                    && brush.flip_along == copy.flip_along
++                    && brush.flip_across == copy.flip_across
++            })
++        }),
++        (DraftKind::Bristle(a), PathBrush::Bristle(b)) => {
++            a.shape == b.shape
++                && close(a.size, b.size)
++                && close(a.length, b.length)
++                && close(a.density, b.density)
++                && close(a.thickness, b.thickness)
++                && close(a.opacity, b.opacity)
++                && close(a.stiffness, b.stiffness)
+         }
+         _ => false,
+     }
+@@ -452,24 +572,30 @@
+                     DraftKind::Art { brush, art: art()?, settings }
+                 }
+                 _ => {
+-                    let [_, _, p3, ..] = n.as_slice() else { return Err(BrushError::Values) };
+                     let tiles: [Option<String>; 5] = tiles.try_into().map_err(|_| BrushError::Values)?;
+-                    DraftKind::Pattern { tiles, scale: p3 * 100.0 }
++                    let settings = <&[f64; 15]>::try_from(n.as_slice())
++                        .ok()
++                        .filter(|n| n[0] == 1.0 && fields.get(6).map(|v| v.trim()) == Some("0 0"))
++                        .map(|n| <ArtSettings>::try_from(&n[1..]).unwrap())
++                        .filter(|s| pattern_options(s).is_some());
++                    DraftKind::Pattern { tiles, settings }
+                 }
+             }
+         }
+         Tool::Bristle => {
+-            let words: Vec<&str> = params.split_whitespace().take(8).collect();
+-            let n = numbers(&words.join(" ")).ok_or(BrushError::Values)?;
++            let mut words = params.split_whitespace();
++            let numeric: Vec<_> = words.by_ref().take(8).collect();
++            let n = numbers(&numeric.join(" ")).ok_or(BrushError::Values)?;
+             let [_, _, stiffness, thickness, density, opacity, length, size] = n.as_slice() else { return Err(BrushError::Values) };
++            let shape = words.next().filter(|w| *w == BRISTLE_LIBRARY).and_then(|_| words.next()).and_then(bristle_shape).unwrap_or_default();
+             DraftKind::Bristle(Bristle {
++                shape,
+                 stiffness: stiffness * 100.0,
+                 thickness: thickness * 100.0,
+                 density: density * 100.0,
+                 opacity: opacity * 100.0,
+                 length: length * 100.0,
+                 size: size * MM,
+-                ..Bristle::default()
+             })
+         }
+     };
+@@ -581,8 +707,8 @@
+ }
+ 
+ /// Which of `drafts` become brushes, with at most `budget` of [`art_weight`] copied into them: not
+-/// a pattern brush, a brush whose art isn't read, a brush whose art would go past `budget`, or a
+-/// brush named as one kept before it.
++/// a pattern brush with unsupported settings, a brush whose art isn't read or exceeds `budget`,
++/// or a brush named as one kept before it.
+ pub(super) fn kept_brushes(drafts: &[BrushDraft], art: &HashMap<String, Node>, budget: usize) -> Vec<bool> {
+     let mut copied = 0usize;
+     let mut weights: HashMap<&str, usize> = HashMap::new();
+@@ -593,6 +719,19 @@
+             let fits = match &d.kind {
+                 _ if names.contains(d.name.as_str()) => false,
+                 DraftKind::Calligraphic(_) | DraftKind::Bristle(_) => true,
++                DraftKind::Pattern { tiles, settings } if settings.is_some() && tiles[0].is_some() => {
++                    let mut total = copied;
++                    let fits = tiles.iter().flatten().all(|name| {
++                        art.get_key_value(name).is_some_and(|(key, a)| {
++                            total = total.saturating_add(*weights.entry(key.as_str()).or_insert_with(|| art_weight(a)));
++                            total <= budget
++                        })
++                    });
++                    if fits {
++                        copied = total;
++                    }
++                    fits
++                }
+                 DraftKind::Pattern { .. } => false,
+                 DraftKind::Scatter { art: name, .. } | DraftKind::Art { art: name, .. } => art.get_key_value(name).is_some_and(|(key, a)| {
+                     let weight = *weights.entry(key.as_str()).or_insert_with(|| art_weight(a));
+@@ -646,7 +785,16 @@
+                 }
+                 BrushKind::Art(ArtBrush { art: a, ..brush })
+             }),
+-            DraftKind::Pattern { .. } => None,
++            DraftKind::Pattern { tiles, settings } => settings.and_then(|settings| {
++                let mut brush = pattern_options(&settings)?;
++                let [side, outer, inner, start, end] = tiles.map(|name| name.as_deref().and_then(copy).map(pattern_tile));
++                (brush.side, brush.side_frame) = side?;
++                (brush.outer_corner, brush.outer_corner_frame) = optional_tile(outer);
++                (brush.inner_corner, brush.inner_corner_frame) = optional_tile(inner);
++                (brush.start, brush.start_frame) = optional_tile(start);
++                (brush.end, brush.end_frame) = optional_tile(end);
++                Some(BrushKind::Pattern(brush))
++            }),
+             DraftKind::Bristle(b) => Some(BrushKind::Bristle(b)),
+         };
+         match kind {
+@@ -730,6 +878,10 @@
+     if !exact || !unpainted_rectangle(first) {
+         return art;
+     }
++    remove_brush_frame(art)
++}
++
++fn remove_brush_frame(mut art: Node) -> Node {
+     let plain = art.opacity >= 1.0
+         && art.visible
+         && !art.locked
+@@ -741,14 +893,32 @@
+         && *art.extras() == vectorcraft_doc::NodeExtras::default()
+         && art.appearance.effects.is_empty()
+         && art.appearance.items.is_empty();
+-    if let ([only], true) = (rest, plain) {
+-        return Node::clone(only);
+-    }
+-    let mut out = art.clone();
+-    if let Some(c) = out.children_mut() {
+-        c.remove(0);
+-    }
+-    out
++    if let Some(children) = art.children_mut() {
++        children.remove(0);
++        if let ([only], true) = (children.as_slice(), plain) {
++            return Node::clone(only);
++        }
++    }
++    art
++}
++
++/// A retained wider frame defines the Pattern tile's spacing without being painted.
++fn pattern_tile(mut art: Node) -> (Node, Option<Rect>) {
++    let frame = match &art.kind {
++        NodeKind::Group { children, clip: false } if children.len() >= 2 && unpainted_rectangle(&children[0]) => {
++            children[0].geometric_bounds().map(|rect| Rect::new(rect.x0, -rect.y1, rect.x1, -rect.y0))
++        }
++        _ => None,
++    };
++    if frame.is_some() {
++        art = remove_brush_frame(art);
++    }
++    turn_over(&mut art);
++    (art, frame)
++}
++
++fn optional_tile(tile: Option<(Node, Option<Rect>)>) -> (Option<Node>, Option<Rect>) {
++    tile.map_or((None, None), |(art, frame)| (Some(art), frame))
+ }
+ 
+ /// The plug-in name the objects of brushes of kind `kind` have, for writers.
+@@ -771,26 +941,21 @@
+ pub(crate) struct BrushRead {
+     /// The brush the Brushes panel gets.
+     pub brush: Brush,
+-    /// A path whose art style names the brush, at the brush's own settings, opens with the brush on
+-    /// its stroke: a Calligraphic brush, or an Art brush whose art an Art brush draws as the file
+-    /// does ([`art_bends`]) and whose settings VectorCraft draws as the file does ([`art_options`],
+-    /// with guides that leave art between them and without Scale Proportionately: [`opens_live`]).
++    /// A path whose art style names the brush at the supported definition settings can open with
++    /// the brush on its stroke. Art brushes also require compatible art and guides ([`opens_live`]).
+     pub live: bool,
+ }
+ 
+ /// The brush named `name` whose object has the plug-in name `plugin` and the parameters `params`,
+ /// with `art` as the art its parameters name (as the reader reads that art), as the reader reads
+ /// it: `None` when the reader doesn't make a brush of it.
+-pub(crate) fn read_brush_object(plugin: &str, name: &str, params: &str, art: Option<&Node>) -> Option<BrushRead> {
++pub(crate) fn read_brush_object(plugin: &str, name: &str, params: &str, art: &[(String, Node)]) -> Option<BrushRead> {
+     let draft = parse_tool_object(tool(plugin)?, name, params).ok()?;
+-    let mut sections = HashMap::new();
+-    if let (DraftKind::Scatter { art: section, .. } | DraftKind::Art { art: section, .. }, Some(a)) = (&draft.kind, art) {
+-        sections.insert(section.clone(), a.clone());
+-    }
++    let sections = art.iter().cloned().collect();
+     let drafts = [draft];
+     let live = kept(&drafts, &sections).first().copied().unwrap_or(false)
+         && match &drafts[0].kind {
+-            DraftKind::Calligraphic(_) => true,
++            DraftKind::Calligraphic(_) | DraftKind::Scatter { .. } | DraftKind::Pattern { .. } | DraftKind::Bristle(_) => true,
+             DraftKind::Art { settings: Some(s), art: section, .. } => {
+                 bending_art(&drafts, &sections).get(section).is_some_and(|length| opens_live(s, *length))
+             }
+@@ -804,15 +969,15 @@
+ /// Which of the brush objects `brushes` (plug-in name, name, parameters, the art each names as the
+ /// reader reads it) the reader makes into brushes when one file holds them all: not one it can't read,
+ /// nor one past the art the reader copies into one file's brushes ([`kept`]).
+-pub(crate) fn brushes_kept(brushes: &[(&str, &str, &str, Option<&Node>)]) -> Vec<bool> {
++type BrushObject<'a> = (&'a str, &'a str, &'a str, &'a [(String, Node)]);
++
++pub(crate) fn brushes_kept(brushes: &[BrushObject<'_>]) -> Vec<bool> {
+     let mut drafts = vec![];
+     let mut at = vec![];
+     let mut sections = HashMap::new();
+     for (i, (plugin, name, params, art)) in brushes.iter().enumerate() {
+         let Some(d) = tool(plugin).and_then(|t| parse_tool_object(t, name, params).ok()) else { continue };
+-        if let (DraftKind::Scatter { art: s, .. } | DraftKind::Art { art: s, .. }, Some(a)) = (&d.kind, art) {
+-            sections.insert(s.clone(), (*a).clone());
+-        }
++        sections.extend(art.iter().cloned());
+         drafts.push(d);
+         at.push(i);
+     }
+@@ -839,14 +1004,12 @@
+ impl BrushesRead {
+     /// `brushes`: the brush objects written (plug-in name, name, parameters) and the art each names,
+     /// as the reader reads it.
+-    pub(crate) fn new(brushes: &[(&str, &str, &str, Option<&Node>)]) -> Self {
++    pub(crate) fn new(brushes: &[BrushObject<'_>]) -> Self {
+         let mut drafts = vec![];
+         let mut sections = HashMap::new();
+         for (plugin, name, params, art) in brushes {
+             let Some(d) = tool(plugin).and_then(|t| parse_tool_object(t, name, params).ok()) else { continue };
+-            if let (DraftKind::Scatter { art: s, .. } | DraftKind::Art { art: s, .. }, Some(a)) = (&d.kind, art) {
+-                sections.insert(s.clone(), (*a).clone());
+-            }
++            sections.extend(art.iter().cloned());
+             drafts.push(d);
+         }
+         let mut by_name = HashMap::new();
+diff --git a/crates/eps/src/import/ai/read/ops.rs b/crates/eps/src/import/ai/read/ops.rs
+--- a/crates/eps/src/import/ai/read/ops.rs
++++ b/crates/eps/src/import/ai/read/ops.rs
+@@ -160,8 +160,7 @@
+     }
+ 
+     /// `(…) Xt n XD`: samples of the pen along the object before it. They aren't read, so the object
+-    /// keeps its drawn look when its style has a Calligraphic brush with a setting that varies with
+-    /// the pen ([`Self::style_marker`]).
++    /// keeps its drawn look when its style has a brush with a setting that varies with the pen ([`Self::style_marker`]).
+     fn pen_samples_op(&mut self) {
+         if !self.after_object || self.pen_samples.len() >= MAX_NODES {
+             return;
+@@ -828,7 +827,6 @@
+     /// drawn look before it (all on `%_` lines inside another such object). Other markers end what
+     /// follows an object.
+     fn style_marker(&mut self, vals: &[V], hidden: bool) {
+-        use crate::import::ai::brush::PathBrush;
+         use crate::import::ai::style::{ArtStyle, StyleItem};
+         let code = Self::nums(vals).last().copied().unwrap_or(0.0);
+         let style = vals.iter().rev().find_map(|v| self.names.text(v)).unwrap_or_default();
+@@ -896,15 +894,11 @@
+             look
+         };
+         // A style read here: the object, painted as it says. An object with samples of the pen
+-        // keeps its drawn look when its style has a Calligraphic brush with a setting that varies
+-        // with the pen: the samples aren't read, and the brush draws such a stroke at the pen's
+-        // middle values.
++        // keeps its drawn look when its brush follows the pen. The recorded samples aren't read.
+         let sampled = self.pen_samples.contains(&object.id);
+         let follows_pen = |st: &ArtStyle| {
+             st.items.iter().any(|i| match i {
+-                StyleItem::Stroke { brush: Some((_, PathBrush::Calligraphic(c))), .. } => {
+-                    c.modes().iter().zip(c.variation).any(|(m, v)| m.follows_pen() && v != 0.0)
+-                }
++                StyleItem::Stroke { brush: Some((_, settings)), .. } => settings.follows_pen(),
+                 _ => false,
+             })
+         };
+diff --git a/crates/eps/src/import/ai/style.rs b/crates/eps/src/import/ai/style.rs
+--- a/crates/eps/src/import/ai/style.rs
++++ b/crates/eps/src/import/ai/style.rs
+@@ -64,7 +64,7 @@
+ use vectorcraft_doc::{Dash, Effect, Knockout, LineCap, LineJoin, StrokeAlign, WidthProfile};
+ use vectorcraft_effects::is_pathfinder;
+ 
+-use super::brush::PathBrush;
++use super::brush::{BRISTLE_LIBRARY, PathBrush, bristle_shape};
+ use super::lex::{Lexer, Tok};
+ use super::obj::{self, Names, V};
+ use super::paint;
+@@ -96,6 +96,9 @@
+ const STROKE_OFFSET: &str = "Adobe Stroke Offset"; // brand-ok: the filter's name in the files
+ const CALLIGRAPHIC: &str = "Adobe Calligraphic Brush Tool"; // brand-ok: the filter's and plug-in's name in the files
+ const ART_BRUSH: &str = "Adobe ArtOnPath Brush Tool"; // brand-ok: the filter's and plug-in's name in the files
++const SCATTER_BRUSH: &str = "Adobe Scatter Brush Tool"; // brand-ok: Illustrator's filter and plug-in name
++const PATTERN_BRUSH: &str = "Adobe PatternOnPath Brush Tool"; // brand-ok: Illustrator's filter and plug-in name
++const BRISTLE_BRUSH: &str = "Adobe dBrush Brush Tool"; // brand-ok: Illustrator's filter and plug-in name
+ 
+ const CHAIN: &str = "Chain Style Filter";
+ const STACK: &str = "Stack Style Filter";
+@@ -356,6 +359,7 @@
+     parent: Option<usize>,
+     compound: bool,
+     params: HashMap<String, f64>,
++    strings: HashMap<String, String>,
+     /// How each key of its dictionary is written.
+     kinds: HashMap<String, Kind>,
+     /// A key of its dictionary is written more than once.
+@@ -403,6 +407,7 @@
+             parent: None,
+             compound: false,
+             params: HashMap::new(),
++            strings: HashMap::new(),
+             kinds: HashMap::new(),
+             repeated: false,
+             arrays: HashMap::new(),
+@@ -647,6 +652,18 @@
+                     }
+                     continue;
+                 }
++                b"String" if in_basic => {
++                    let value = operands.last().and_then(|value| names.text(value));
++                    if let (Some(Tok::Str(key)), Some(f)) = (lex.next_token().map(|t| t.tok), filters.last_mut()) {
++                        let key = obj::text(&key);
++                        f.repeated |= f.kinds.insert(key.clone(), Kind::Other).is_some();
++                        if let Some(value) = value {
++                            f.strings.insert(key, value);
++                        }
++                    }
++                    operands.clear();
++                    continue;
++                }
+                 // Perhaps an entry of another type (`(text) /String (key) ,`): its key, if any, is
+                 // the string before the `,`.
+                 _ if in_basic => other_entry = Some(None),
+@@ -1590,8 +1607,112 @@
+         CALLIGRAPHIC => calligraphic_stroke(f).map(Some).ok_or(()),
+         STROKE_OFFSET => offset_stroke(f),
+         ART_BRUSH => art_stroke(f).map(Some).ok_or(()),
++        SCATTER_BRUSH | PATTERN_BRUSH | BRISTLE_BRUSH => extended_brush_stroke(f).map(Some).ok_or(()),
+         _ => Err(()),
+     }
++}
++
++fn extended_brush_stroke(f: &Filter) -> Option<StyleItem> {
++    let (name, plugin) = f.plugin_object.as_ref()?;
++    if f.repeated || !f.paints.0 || f.gradient || f.stroke_pattern.is_some() || plugin != &f.name {
++        return None;
++    }
++    let value = |key: &str| f.params.get(key).copied().filter(|v| v.is_finite());
++    let fields =
++        |keys: &[&str]| f.kinds.keys().all(|key| matches!(key.as_str(), "StrokeStyle" | "Brush" | "DisplayString") || keys.contains(&key.as_str()));
++    let brush = match plugin.as_str() {
++        SCATTER_BRUSH => {
++            let keys = [
++                "Colorization",
++                "MinScaling",
++                "MaxScaling",
++                "ScalingDependsOn",
++                "MinSpacing",
++                "MaxSpacing",
++                "SpacingDependsOn",
++                "MinDispersion",
++                "MaxDispersion",
++                "DispersionDependsOn",
++                "MinRotation",
++                "MaxRotation",
++                "RotationDependsOn",
++                "RotationRelativeTo",
++            ];
++            if !fields(&keys) {
++                return None;
++            }
++            let mut settings = [0.; 15];
++            for (at, key) in keys.into_iter().enumerate() {
++                settings[at] = value(key)?;
++            }
++            PathBrush::Scatter(settings)
++        }
++        PATTERN_BRUSH => {
++            let keys = [
++                "Colorization",
++                "Scaling",
++                "Spacing",
++                "Adjustment",
++                "Counterclockwise",
++                "UpsideDown",
++                "Proportional",
++                "MinScaling",
++                "MaxScaling",
++                "ScaleYDependsOn",
++                "Segmented",
++                "StartSegmentLength",
++                "EndSegmentLength",
++                "FoldAdjustment",
++            ];
++            if !fields(&keys) {
++                return None;
++            }
++            let mut settings = [0.; 14];
++            for (at, key) in keys.into_iter().enumerate() {
++                settings[at] = value(key)?;
++            }
++            PathBrush::Pattern(settings)
++        }
++        BRISTLE_BRUSH => {
++            let keys = [
++                "brush_length",
++                "brush_density",
++                "library_id",
++                "brush_size",
++                "brush_thickness",
++                "opacity",
++                "brush_stiffness",
++                "model_id",
++                "debug_output_kind",
++            ];
++            if !fields(&keys) || f.strings.get("library_id")?.as_str() != BRISTLE_LIBRARY || value("debug_output_kind").unwrap_or(1.) != 1. {
++                return None;
++            }
++            PathBrush::Bristle(vectorcraft_brush::Bristle {
++                shape: bristle_shape(f.strings.get("model_id")?)?,
++                size: value("brush_size")? * (72. / 25.4),
++                length: value("brush_length")? * 100.,
++                density: value("brush_density")? * 100.,
++                thickness: value("brush_thickness")? * 100.,
++                opacity: value("opacity")? * 100.,
++                stiffness: value("brush_stiffness")? * 100.,
++            })
++        }
++        _ => return None,
++    };
++    Some(StyleItem::Stroke {
++        paint: f.stroke.clone()?,
++        width: f.width,
++        cap: f.cap,
++        join: f.join,
++        miter: f.miter,
++        dash: None,
++        profile: None,
++        align: StrokeAlign::Center,
++        brush: Some((name.clone(), brush)),
++        arrows: None,
++        pattern: None,
++    })
+ }
+ 
+ /// A stroke filter `f`'s stroke, painting on side `align` of its path: `Ok(None)` when it paints
+@@ -1873,7 +1994,7 @@
+             let c = &filters[k];
+             match c.name.as_str() {
+                 _ if c.compound => {}
+-                FILL | STROKE | STROKE_OFFSET | CALLIGRAPHIC | ART_BRUSH => match paint_item(c) {
++                FILL | STROKE | STROKE_OFFSET | CALLIGRAPHIC | ART_BRUSH | SCATTER_BRUSH | PATTERN_BRUSH | BRISTLE_BRUSH => match paint_item(c) {
+                     Ok(Some(StyleItem::Stroke { pattern, .. })) => {
+                         under.strokes = true;
+                         under.patterns |= pattern.is_some();
+@@ -1890,7 +2011,7 @@
+             let c = &filters[k];
+             match c.name.as_str() {
+                 _ if c.compound => self.plain = false,
+-                FILL | STROKE | STROKE_OFFSET | CALLIGRAPHIC | ART_BRUSH => {
++                FILL | STROKE | STROKE_OFFSET | CALLIGRAPHIC | ART_BRUSH | SCATTER_BRUSH | PATTERN_BRUSH | BRISTLE_BRUSH => {
+                     paints += 1;
+                     look.visible &= c.visible;
+                     match paint_item(c) {
+@@ -2013,7 +2134,7 @@
+         let f = &filters[id];
+         match f.name.as_str() {
+             STACK if f.compound => b.stack(id, &mut st),
+-            FILL | STROKE | STROKE_OFFSET | CALLIGRAPHIC | ART_BRUSH | CHAIN => {
++            FILL | STROKE | STROKE_OFFSET | CALLIGRAPHIC | ART_BRUSH | SCATTER_BRUSH | PATTERN_BRUSH | BRISTLE_BRUSH | CHAIN => {
+                 if let Some((item, look)) = b.item(id) {
+                     st.items.push(item);
+                     st.looks.push(look);
+@@ -2066,7 +2187,10 @@
+         })
+         && st.looks.iter().all(|look| look.effects.iter().all(crate::ai_ops::editable_row_effect));
+     let plain_rows = st.items.iter().all(|i| {
+-        matches!(i, StyleItem::Fill(_) | StyleItem::Gradient { .. } | StyleItem::Pattern { .. } | StyleItem::Stroke { brush: None, pattern: None, .. })
++        matches!(
++            i,
++            StyleItem::Fill(_) | StyleItem::Gradient { .. } | StyleItem::Pattern { .. } | StyleItem::Stroke { brush: None, pattern: None, .. }
++        )
+     }) && st.looks.iter().all(|look| look.effects.is_empty());
+     st.stacked = !st.uneven
+         && st.plain
+diff --git a/crates/eps/src/import/ai/tests.rs b/crates/eps/src/import/ai/tests.rs
+--- a/crates/eps/src/import/ai/tests.rs
++++ b/crates/eps/src/import/ai/tests.rs
+@@ -13755,14 +13755,14 @@
+ }
+ 
+ /// A Pattern brush's five slots name its art sections, in its order, an empty slot naming none;
+-/// its scale comes in as a percentage.
++/// settings with unsupported corner or adjustment flags stay in the drawn appearance.
+ #[test]
+ fn a_pattern_brushs_five_slots_are_kept() {
+     let d = brush::parse_tool_object(brush::Tool::Pattern, "Fence", FENCE).unwrap();
+-    let brush::DraftKind::Pattern { tiles, scale } = d.kind else { panic!("{d:?}") };
++    let brush::DraftKind::Pattern { tiles, settings } = d.kind else { panic!("{d:?}") };
+     let s = |n: &str| Some(n.to_string());
+     assert_eq!(tiles, [s("Tile one"), s("Tile two"), s("Tile three"), None, s("Tile five")]);
+-    assert!((scale - 80.0).abs() < 1e-9);
++    assert!(settings.is_none());
+     let d = brush::parse_tool_object(brush::Tool::Scatter, "Spray", SPRAY).unwrap();
+     assert!(matches!(d.kind, brush::DraftKind::Scatter { ref art, .. } if art == "Dot art"), "{d:?}");
+     let d = brush::parse_tool_object(brush::Tool::Art, "Ribbon", RIBBON).unwrap();
+@@ -13797,16 +13797,16 @@
+     assert!(r.warnings.iter().any(|w| w.ends_with("Brushes panel (1)")), "{:?}", r.warnings);
+ }
+ 
+-/// A Pattern brush needs only its first 3 numbers, its scale the third (as a percentage), so the
+-/// older form's 8 numbers read too; fewer than 3 aren't read.
+-#[test]
+-fn a_pattern_brush_reads_its_scale_from_three_or_more_numbers() {
++/// Older Pattern brush objects can be identified, but the reader needs the full settings to
++/// restore a live brush. Fewer than three values are rejected.
++#[test]
++fn older_pattern_brush_settings_do_not_become_live() {
+     const SLOTS: &str = "1 / Tile one/ Tile two/ / / Tile five/ 0 1 / ";
+     for numbers in ["1 0 0.5", "1 0 0.5 0 1 0 0 0"] {
+         let d = brush::parse_tool_object(brush::Tool::Pattern, "Fence", &format!("{SLOTS}{numbers}")).unwrap();
+-        let brush::DraftKind::Pattern { tiles, scale } = d.kind else { panic!("{d:?}") };
++        let brush::DraftKind::Pattern { tiles, settings } = d.kind else { panic!("{d:?}") };
+         assert_eq!(tiles[1].as_deref(), Some("Tile two"), "{numbers}");
+-        assert!((scale - 50.0).abs() < 1e-9, "{numbers}: {scale}");
++        assert!(settings.is_none(), "{numbers}");
+     }
+     for numbers in ["", "1", "1 0"] {
+         assert_eq!(
+diff --git a/crates/eps/src/import/ai.rs b/crates/eps/src/import/ai.rs
+--- a/crates/eps/src/import/ai.rs
++++ b/crates/eps/src/import/ai.rs
+@@ -39,7 +39,7 @@
+ pub use blend::blend_work;
+ pub(crate) use blend::{MAX_BLEND_OBJECTS, MAX_KEYS as MAX_BLEND_KEYS, PLUGIN as BLEND_PLUGIN, blend_reads};
+ pub(crate) use brush::{
+-    BrushesRead, MANAGER_NAME as BRUSH_MANAGER, art_weight, brushes_kept, plugin_name as brush_plugin_name, read_brush_object,
++    BRISTLE_LIBRARY, BrushesRead, MANAGER_NAME as BRUSH_MANAGER, art_weight, bristle_model, brushes_kept, plugin_name as brush_plugin_name, read_brush_object,
+     turn_over as turn_brush_art_over,
+ };
+ #[cfg(test)]
+diff --git a/crates/eps/src/import.rs b/crates/eps/src/import.rs
+--- a/crates/eps/src/import.rs
++++ b/crates/eps/src/import.rs
+@@ -98,10 +98,10 @@
+ #[cfg(test)]
+ pub(crate) use ai::{ART_STYLE_PARSES, ENVELOPE_DRAWN, ENVELOPE_TYPE_DRAWN};
+ pub(crate) use ai::{
+-    BLEND_BUDGET, BLEND_PLUGIN, BRUSH_MANAGER, BrushesRead, DEFORM_PLUGIN, EnvelopeGridPoint, MAX_ASSET_ARTS, MAX_ASSET_MEMBERS, MAX_ASSET_TAGGED,
++    BLEND_BUDGET, BLEND_PLUGIN, BRISTLE_LIBRARY, BRUSH_MANAGER, BrushesRead, DEFORM_PLUGIN, EnvelopeGridPoint, MAX_ASSET_ARTS, MAX_ASSET_MEMBERS, MAX_ASSET_TAGGED,
+     MAX_ASSETS, MAX_BLEND_KEYS, MAX_BLEND_OBJECTS, MAX_CHECKED as ENVELOPE_CHECKS, MAX_EDITING_OBJECTS, MAX_GRADIENT_STOPS, MAX_LISTED,
+     MAX_LISTED_NAME, MAX_MESH_SIDE, MAX_SYMBOLS, ParsedStyle, blend_reads, brush_plugin_name, brushes_kept, envelope_outline, envelope_upright,
+-    mesh_reads, parse_art_style, parsed_moves_with, parsed_type_color, parsed_type_pattern, pathfinder_command, read_brush_object, read_parsed_style,
++    bristle_model, mesh_reads, parse_art_style, parsed_moves_with, parsed_type_color, parsed_type_pattern, pathfinder_command, read_brush_object, read_parsed_style,
+     read_style_list, symbol_art_member, turn_brush_art_over, warp_number,
+ };
+ pub use ai::{LINKED_PLACEHOLDERS, LINKED_PREVIEWS, NameEncoding, STYLES_UNREAD};

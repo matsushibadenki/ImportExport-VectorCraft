@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420pt" height="270pt" viewBox="0 0 420 270">
+  <path id="ScatterLine" d="M40 51C133 6 256 95 380 49" fill="none" stroke="#286170" stroke-width="1"/>
+  <path id="PatternLine" d="M40 110H124V153H282V110H380" fill="none" stroke="#aa3953" stroke-width="1"/>
+  <path id="BristleLine" d="M40 227C137 164 259 270 381 205" fill="none" stroke="#874297" stroke-width="1"/>
+  <path id="ScatterTile" d="M0 2L8 5 4 10 0 8Z" fill="black"/>
+  <path id="PatternSide" d="M0 4 8 2 14 6 8 9 0 7Z" fill="#137a91"/>
+  <path id="PatternOuter" d="M2 0H11V4H7V11H2Z" fill="#17945f"/>
+  <path id="PatternInner" d="M0 0H4V6H10V11H0Z" fill="#1751a6"/>
+  <path id="PatternStart" d="M0 5 8 0V10Z" fill="#e17e29"/>
+  <path id="PatternEnd" d="M0 0 10 5 0 10Z" fill="#bc2a5b"/>
+</svg>

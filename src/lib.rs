@@ -1,6 +1,10 @@
 //! Point-based interchange between Illustrator's SVG filter and the VectorCraft document model.
+mod artwork_style;
+mod editable_ai;
 pub mod layout;
 mod native;
+mod opacity_mask;
+mod typography;
 use serde::{Deserialize, Serialize};
 use std::{error::Error, fs, io::Read, path::Path};
 use vectorcraft_doc::Document;
@@ -23,6 +27,8 @@ pub struct Info {
     pub warnings: Vec<String>,
     pub version: u32,
     pub native: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub editable_ai: bool,
     pub layout: serde_json::Value,
 }
 
@@ -91,6 +97,17 @@ fn restore_boards(doc: &mut Document, boards: Vec<Board>) -> Result<()> {
     Ok(())
 }
 
+fn matching_boards(doc: &Document, expected: &[Board]) -> bool {
+    let boards = boards_of(doc);
+    check_boards(&boards).is_ok()
+        && (expected.is_empty()
+            || (expected.len() == boards.len()
+                && expected
+                    .iter()
+                    .zip(boards)
+                    .all(|(a, b)| a.rect.iter().zip(b.rect).all(|(a, b)| (a - b).abs() < 0.05))))
+}
+
 // Object attributes from other applications can survive in a native file.
 // Do not hand Illustrator script attributes, active content or linked resources.
 fn check_svg(text: &str) -> Result<()> {
@@ -139,6 +156,16 @@ pub fn decode_mode(
     outlines: bool,
     allow_native: bool,
 ) -> Result<Info> {
+    decode_with_template(input, output, outlines, allow_native, None)
+}
+
+pub fn decode_with_template(
+    input: &Path,
+    output: &Path,
+    outlines: bool,
+    allow_native: bool,
+    template: Option<&Path>,
+) -> Result<Info> {
     let file = vc::load_file_capped(&read(input)?, LIMIT)?;
     let mut doc = file.doc;
     let boards = boards_of(&doc);
@@ -154,10 +181,38 @@ pub fn decode_mode(
             warnings: notes,
             version: file.info.version,
             native: true,
+            editable_ai: false,
             layout: serde_json::Value::Null,
         });
     }
     vectorcraft_text::FontDb::global().load_system_fonts();
+    if let Some(template) = template
+        && !outlines
+        && !boards.is_empty()
+        && editable_ai::has_appearance(&doc)
+    {
+        match editable_ai::export(&doc) {
+            Ok((bytes, warnings, stacks)) => {
+                vc::write_atomic(template, &bytes)?;
+                notes.extend(warnings);
+                return Ok(Info {
+                    boards,
+                    warnings: notes,
+                    version: file.info.version,
+                    native: false,
+                    editable_ai: true,
+                    layout: if stacks.is_empty() {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::to_value(stacks)?
+                    },
+                });
+            }
+            Err(err) => notes.push(format!(
+                "Could not write editable Illustrator artwork. {err}"
+            )),
+        }
+    }
     let layout = layout::mark(&mut doc, outlines);
     let options = svg::ExportOptions {
         artboard: if boards.is_empty() { None } else { Some(0) },
@@ -182,6 +237,7 @@ pub fn decode_mode(
         warnings,
         version: file.info.version,
         native: false,
+        editable_ai: false,
         layout,
     })
 }
@@ -206,15 +262,65 @@ pub fn encode_layout(
     snapshot: Option<&Path>,
 ) -> Result<Info> {
     let source = read(input)?;
-    let (mut doc, mut warnings) =
-        svg::import_with_report(std::str::from_utf8(&source)?.trim_start_matches('\u{feff}'))?;
-    restore_boards(&mut doc, std::mem::take(&mut layout.boards))?;
-    layout.apply(&mut doc, &mut warnings);
-    if let Some(file) = snapshot {
-        native::attach(&mut doc, std::str::from_utf8(&read(file)?)?)?;
+    if layout.visible_only && snapshot.is_some() {
+        return Err("Visible-only export cannot hold Illustrator editing data".into());
     }
-    let version = vc::version_for(&doc);
+    check_boards(&layout.boards)?;
+    let snapshot = snapshot
+        .map(|file| native::read(std::str::from_utf8(&read(file)?)?))
+        .transpose()?;
     vectorcraft_text::FontDb::global().load_system_fonts();
+    let mut editing_notes = Vec::new();
+    let imported = snapshot.as_ref().and_then(|snapshot| {
+        let (doc, warnings) = match editable_ai::import(snapshot) {
+            Ok(imported) => imported,
+            Err(err) => {
+                editing_notes.push(format!("Used SVG artwork because Illustrator editing data could not be read. {err}"));
+                return None;
+            }
+        };
+        if !editable_ai::has_appearance(&doc) {
+            editing_notes.extend(
+                warnings.into_iter().filter(|note| note.ends_with("their appearance isn't editable yet")),
+            );
+            return None;
+        }
+        if !matching_boards(&doc, &layout.boards) {
+            editing_notes.push("Used SVG artwork because Illustrator editing data had different artboards".into());
+            return None;
+        }
+        if warnings.iter().any(|note| vectorcraft_eps::is_loss(note)) {
+            editing_notes.push("Used SVG artwork because part of the Illustrator editing data could not be restored".into());
+            editing_notes.extend(warnings);
+            return None;
+        }
+        Some((doc, warnings))
+    });
+    let editable_ai = imported.is_some();
+    let (mut doc, mut warnings) = if let Some(imported) = imported {
+        imported
+    } else {
+        let original = std::str::from_utf8(&source)?.trim_start_matches('\u{feff}');
+        let masks = opacity_mask::prepare(original);
+        let prepared = layout.identify_layers(&masks)?;
+        let (mut doc, mut warnings) = svg::import_with_report(&prepared)?;
+        restore_boards(&mut doc, std::mem::take(&mut layout.boards))?;
+        layout.apply(&mut doc, &mut warnings);
+        artwork_style::import(&mut doc, &layout.appearances, &mut warnings);
+        if layout.visible_only {
+            if layout.has_unmatched_hidden_layers() {
+                return Err("Could not verify all hidden layers for visible-only export".into());
+            }
+            layout::omit_hidden_artwork(&mut doc);
+        }
+        (doc, warnings)
+    };
+    let keep_snapshot = snapshot.is_some() && !layout.discard_illustrator_snapshot;
+    if let Some(snapshot) = snapshot.filter(|_| keep_snapshot) {
+        native::attach(&mut doc, snapshot)?;
+    }
+    warnings.extend(editing_notes);
+    let version = vc::version_for(&doc);
     let preview = vectorcraft_render::encode::first_artboard_png(&doc, vc::PREVIEW_SIDE)
         .unwrap_or_else(|e| {
             warnings.push(e);
@@ -239,7 +345,8 @@ pub fn encode_layout(
         boards,
         warnings,
         version,
-        native: snapshot.is_some(),
+        native: keep_snapshot,
+        editable_ai,
         layout: serde_json::Value::Null,
     })
 }

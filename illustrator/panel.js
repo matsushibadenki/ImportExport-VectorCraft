@@ -5,13 +5,13 @@
   const locale = (env.appUILocale || navigator.language).slice(0,2);
   const labels = {
     ja: ['開く', '書き出す', '文字をアウトライン化', 'gzip 圧縮で書き出す',
-      'SVG経由で変換します。効果・色・フォントが変わる場合があります。編集後は別名で保存してください。',
+      '対応するブラシ、筆圧などの入力記録、不透明マスク、可変幅、塗り・線の効果、スウォッチの編集情報を保持します。',
       '上書きしますか？','先に書類を開いてください。','変換中…','開きました','書き出しました','変換できませんでした','アートボード','対応範囲','Illustrator 編集情報を保持','未変更時にレイヤー効果や組版を復元します。非表示の要素も含まれます。','編集情報を使用'],
     zh: ['打开', '导出', '将文字转换为轮廓', '使用 gzip 压缩导出',
-      '通过 SVG 转换。效果、颜色和字体可能会发生变化。编辑后请另存为新文件。',
+      '转换时保留受支持的画笔、压感等数位笔记录、不透明度蒙版、可变宽度、填色与描边效果和色板的可编辑性。',
       '是否覆盖？','请先打开文档。','正在转换…','已打开','已导出','转换失败','画板','兼容性','保留 Illustrator 编辑数据','作品未更改时恢复图层效果和排版。包含隐藏对象。','使用编辑数据'],
     en: ['Open', 'Export', 'Outline text', 'Use gzip on export',
-      'Conversion uses SVG. Effects, colors and fonts may change. Use Save As to keep edits.',
+      'Supported brushes, recorded pen input, opacity masks, width profiles, paint effects and swatches stay editable.',
       'Overwrite this file?', 'Open a document first.', 'Converting…','Opened','Exported','Conversion failed','Artboards','Compatibility','Keep Illustrator data','Restores effects and type on unchanged artwork. Includes hidden objects.','Illustrator data']
   };
   const t = labels[locale] || labels.en;
@@ -44,9 +44,17 @@
     (i<2 ? el.querySelector('span') : el.nextElementSibling).textContent=t[i];
   });
   const native=get('native');
+  const visibleOnly=get('visible-only');
+  const visibleText = {
+    ja: ['表示中のアートのみ書き出す', '非表示のレイヤーとアートを除き、Illustrator編集情報を埋め込まずに書き出します。読み込みには影響しません。'],
+    zh: ['仅导出可见图稿', '导出时排除隐藏的图层和图稿，并省略 Illustrator 编辑数据。导入不受影响。'],
+    en: ['Export visible artwork only', 'Excludes hidden layers and artwork and omits Illustrator editing data on export. Import is unaffected.']
+  }[locale] || ['Export visible artwork only', 'Excludes hidden layers and artwork and omits Illustrator editing data on export. Import is unaffected.'];
+  visibleOnly.nextElementSibling.textContent=visibleText[0];
+  visibleOnly.parentElement.title=visibleText[1];
   native.nextElementSibling.textContent=t[13];
   native.parentElement.title=t[14];
-  controls.push(native);
+  controls.push(native, visibleOnly);
   get('outlines').onchange=()=>{native.disabled=get('outlines').checked;};
   const format = get('format');
   const separate = get('separate');
@@ -72,7 +80,7 @@
     const photo = usingPhotoCraft();
     get('vector-options').hidden = photo;
     get('photo-options').hidden = !photo;
-    info.title = photo ? photoText.help : t[4]+' '+t[14];
+    info.title = photo ? photoText.help : t[4]+' '+t[14]+' '+visibleText[1];
     get('help').textContent = info.title;
     status.textContent = '';
     status.className = '';
@@ -121,9 +129,14 @@
       if(!opening && Number(await host('hasDocument'))===0) {
         status.textContent=t[6];return;
       }
-      const photo = usingPhotoCraft();
-      const file=await host('choose',opening,t[opening?0:1]+' · '+document.title,t[5],photo?'pcraft':'vectorcraft');
+      const filter = opening && photoAvailable ? 'supported' : usingPhotoCraft() ? 'pcraft' : 'vectorcraft';
+      const file=await host('choose',opening,t[opening?0:1]+' · '+document.title,t[5],filter);
       if(!file) return;
+      if (opening && photoAvailable) {
+        format.value = /\.pcraft$/i.test(file) ? 'pcraft' : 'vectorcraft';
+        format.onchange();
+      }
+      const photo = usingPhotoCraft();
       status.textContent=t[7];
       const path=node('path'), os=node('os');
       const root = extensionRoot();
@@ -138,28 +151,38 @@
       dir=fs.mkdtempSync(path.join(os.tmpdir(),'vc-'));
       const svg=path.join(dir,path.basename(file).replace(/\.vectorcraft$/i,'')+'.svg');
       const outlines=get('outlines').checked;
-      const snapshot=native.checked && !outlines ? path.join(dir,'source-data.svg') : '';
+      const snapshot=!outlines && !visibleOnly.checked ? path.join(dir,'source-data.svg') : '';
       const portable=path.join(dir,'artwork.svg');
       let result;
       if(opening) {
-        result=await convert(node,program,['decode',file,svg,outlines?'outlines':native.checked?'text':'portable'],[]);
+        const template=path.join(dir,path.basename(svg,'.svg')+'.ait');
+        result=await convert(node,program,['decode',file,svg,outlines?'outlines':native.checked?'text':'portable',template],[]);
         let opened;
         try {
-          opened=await host('openSVG',svg,result.boards,result.native,result.layout||null);
+          opened=await host('openSVG',result.editable_ai?template:svg,result.boards,
+            result.native||!!result.editable_ai,result.layout||null);
         } catch (error) {
-          if(!result.native) throw error;
+          if(!result.native && !result.editable_ai) throw error;
           result=await convert(node,program,['decode',file,svg,'portable'],[]);
           result.warnings.push(({ja:'編集情報を復元できず、VectorCraft データを使用しました。',zh:'无法恢复编辑数据，已使用 VectorCraft 内容。'}[locale]||'Could not restore Illustrator data. Opened VectorCraft artwork.'));
           opened=await host('openSVG',svg,result.boards,false,result.layout);
         }
         const skipped=Number(opened.split(',')[1]);
-        if(skipped) result.warnings.push(({ja:'元のSVG表示を保持した項目',zh:'保留 SVG 外观的项目',en:'Items kept as SVG artwork'}[locale]||'Items kept as SVG artwork')+' '+skipped);
+        if (skipped) {
+          const kept = result.editable_ai ?
+            ({ja:'個別の図形として保持したアピアランス',zh:'保留为独立图形的外观'}[locale] || 'Appearance stacks kept as separate artwork') :
+            ({ja:'元のSVG表示を保持した項目',zh:'保留 SVG 外观的项目'}[locale] || 'Items kept as SVG artwork');
+          result.warnings.push(kept+' '+skipped);
+        }
       } else {
         const layout=parseLayout(await host('exportSVG',portable,outlines,snapshot));
+        layout.visible_only=visibleOnly.checked;
+        layout.discard_illustrator_snapshot=!native.checked;
         result=await convert(node,program,['encode',portable,file,get('gzip').checked?'gzip':'plain'].concat(snapshot?[snapshot]:[]),layout);
       }
+      const exportMode = !opening && visibleOnly.checked ? visibleText[0] : result.native ? t[15] : '';
       status.textContent=[t[opening?8:9]+' · '+path.basename(file),
-        'v'+result.version+'   '+t[11]+' '+result.boards.length+(result.native?' · '+t[15]:''),...result.warnings].join('\n');
+        'v'+result.version+'   '+t[11]+' '+result.boards.length+(exportMode?' · '+exportMode:''),...result.warnings].join('\n');
     } catch(e) {
       status.className='error';
       status.textContent=t[10]+'\n'+String(e.message||e);

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<ExtensionManifest Version="7.0" ExtensionBundleId="io.vectorcraft.bridge.illustrator" ExtensionBundleVersion="0.2.0" ExtensionBundleName="ImportExport-VectorCraft">
-  <ExtensionList><Extension Id="io.vectorcraft.bridge.illustrator.panel" Version="0.2.0"/></ExtensionList>
+<ExtensionManifest Version="7.0" ExtensionBundleId="io.vectorcraft.bridge.illustrator" ExtensionBundleVersion="0.9.0" ExtensionBundleName="ImportExport-VectorCraft">
+  <ExtensionList><Extension Id="io.vectorcraft.bridge.illustrator.panel" Version="0.9.0"/></ExtensionList>
   <ExecutionEnvironment>
     <HostList><Host Name="ILST" Version="[28.0,31.9]"/></HostList>
     <LocaleList><Locale Code="All"/></LocaleList>
@@ -19,7 +19,7 @@
           <Type>Panel</Type>
           <Menu>ImportExport-VectorCraft</Menu>
           <Geometry>
-            <Size><Height>242</Height><Width>270</Width></Size>
+            <Size><Height>266</Height><Width>270</Width></Size>
             <MinSize><Height>180</Height><Width>210</Width></MinSize>
           </Geometry>
         </UI>

@@ -1,0 +1,119 @@
+diff --git a/crates/eps/src/ai_editing/writer/styles.rs b/crates/eps/src/ai_editing/writer/styles.rs
+index c169ea7..d9fd1c5 100644
+--- a/crates/eps/src/ai_editing/writer/styles.rs
++++ b/crates/eps/src/ai_editing/writer/styles.rs
+@@ -117,7 +117,8 @@ fn bakes_members(n: &Node) -> bool {
+ /// Whether `n` may be written with an art style ([`styled_objects`]).
+ fn candidate(n: &Node) -> bool {
+     let brushed = brushed(n) && matches!(n.kind, NodeKind::Path { .. } | NodeKind::Compound { .. });
+-    let styled = !n.appearance.effects.is_empty() || n.extras().graphic_style.is_some() || brushed || solid_paint_stack(n) || painted_type(n);
++    let styled = !n.appearance.effects.is_empty() || n.extras().graphic_style.is_some() || brushed
++        || solid_paint_stack(n) || advanced_solid_rows(n) || painted_type(n);
+     if !styled || n.knockout_shape {
+         return false;
+     }
+@@ -174,6 +175,22 @@ fn brushed(n: &Node) -> bool {
+     n.appearance.items.iter().any(|i| matches!(i, AppearanceItem::Stroke(s) if s.brush.is_some() && !s.paint.is_none()))
+ }
+ 
++/// Solid path rows that need the art-style writer even for a single stroke or fill.
++fn advanced_solid_rows(n: &Node) -> bool {
++    if !matches!(n.kind, NodeKind::Path { .. } | NodeKind::Compound { .. }) || !n.appearance.effects.is_empty() {
++        return false;
++    }
++    let mut advanced = false;
++    for item in n.appearance.items.iter().filter(|i| !i.paint().is_none()) {
++        if !matches!(item.paint(), Paint::Solid { .. }) || !item.effects().iter().all(ai_ops::editable_row_effect) {
++            return false;
++        }
++        advanced |= !item.effects().is_empty()
++            || matches!(item, AppearanceItem::Stroke(st) if st.brush.is_some() || st.profile.is_some());
++    }
++    advanced
++}
++
+ /// Multiple solid fills or strokes on one outline can be written as an editable art style.
+ fn solid_paint_stack(n: &Node) -> bool {
+     if !matches!(n.kind, NodeKind::Path { .. } | NodeKind::Compound { .. }) || !n.appearance.effects.is_empty() {
+@@ -896,9 +913,10 @@ impl Writer<'_> {
+             return Some(name.clone());
+         }
+         let brushed = brushed(orig);
+-        let styled = !orig.appearance.effects.is_empty() || brushed || solid_paint_stack(orig) || painted_type(orig);
++        let advanced = advanced_solid_rows(orig);
++        let styled = !orig.appearance.effects.is_empty() || brushed || solid_paint_stack(orig) || painted_type(orig) || advanced;
+         // Type takes any style the reader reads ([`object_reads`]).
+-        let held = matches!(orig.kind, NodeKind::Text(_)) || own_style_holds(&orig.appearance) || warped_image(orig);
++        let held = matches!(orig.kind, NodeKind::Text(_)) || own_style_holds(&orig.appearance) || warped_image(orig) || advanced;
+         if !styled || !held {
+             return None;
+         }
+@@ -1289,7 +1307,7 @@ fn object_reads(n: &Node, text: &str, parsed: &mut Parsed) -> bool {
+     let group = matches!(n.kind, NodeKind::Group { .. });
+     let image = matches!(n.kind, NodeKind::Image(_));
+     if (image && !(read.image_warp && warped_image(n)))
+-        || (!image && !(read.simple || read.stacked && solid_paint_stack(n)))
++        || (!image && !(read.simple || read.stacked && (solid_paint_stack(n) || advanced_solid_rows(n))))
+         || (group && !read.appearance.items.is_empty())
+         || (!group && read.pathfinder)
+         || (group && may_lose_strokes(n))
+diff --git a/crates/eps/src/ai_ops.rs b/crates/eps/src/ai_ops.rs
+index 398f951..42c98d2 100644
+--- a/crates/eps/src/ai_ops.rs
++++ b/crates/eps/src/ai_ops.rs
+@@ -9,6 +9,11 @@ use vectorcraft_doc::{LAYER_COLORS, LayerColor, LineCap, LineJoin, StrokeLayer};
+ 
+ use crate::ps;
+ 
++/// Effects with matching parameters on individual solid Appearance rows in both editors.
++pub(crate) fn editable_row_effect(effect: &vectorcraft_doc::Effect) -> bool {
++    matches!(effect.id.as_str(), "path.offsetPath" | "stylize.roundCorners" | "stylize.dropShadow")
++}
++
+ /// One subpath's points, taken into art space by `xf`: `m`, then a line or curve to each point
+ /// (lower case: the point is smooth, upper case: a corner, §5.3.2), and for a closed one the
+ /// segment back to the start, which says whether the start is smooth or a corner (as the
+diff --git a/crates/eps/src/import/ai/style.rs b/crates/eps/src/import/ai/style.rs
+index 5cb0ac7..747747a 100644
+--- a/crates/eps/src/import/ai/style.rs
++++ b/crates/eps/src/import/ai/style.rs
+@@ -202,10 +202,11 @@ pub(super) struct ArtStyle {
+     /// It would be [`Self::simple`] but for being [`Self::centered`].
+     pub uneven: bool,
+     /// It is several fills and strokes in solid colours, gradients or patterns (strokes without a
+-    /// brush or a pattern), each with its own visibility, opacity and blend mode but no effects of its own, under
++    /// brush or a pattern), each with its own visibility, opacity and blend mode, under
+     /// only the effects any object takes that don't move the outline, and under none when a pattern
+     /// paints: what a path or compound path is read with when each gradient and pattern is placed as
+-    /// its drawn look has it (`read::ops`' `styled`).
++    /// its drawn look has it (`read::ops`' `styled`). Solid stacks can also take supported
++    /// brushes and effects on their individual rows.
+     pub stacked: bool,
+     /// It is one Warp on the whole object, under fills and strokes that paint nothing and have no
+     /// effects of their own: what an image is read with when its live warp draws as its drawn look
+@@ -2057,14 +2058,21 @@ fn style(filters: &[Filter]) -> ArtStyle {
+     // A stroke with one centered width array is checked against the drawn look, which holds the outline as the file draws it.
+     st.centered = filters.iter().any(centered_widths);
+     (st.simple, st.uneven) = (simple && !st.centered, simple && st.centered);
++    let solid_rows = !st.centered
++        && st.effects.is_empty()
++        && st.items.iter().all(|item| match item {
++            StyleItem::Fill(Paint::Solid { .. }) | StyleItem::Stroke { paint: Paint::Solid { .. }, pattern: None, .. } => true,
++            _ => false,
++        })
++        && st.looks.iter().all(|look| look.effects.iter().all(crate::ai_ops::editable_row_effect));
++    let plain_rows = st.items.iter().all(|i| {
++        matches!(i, StyleItem::Fill(_) | StyleItem::Gradient { .. } | StyleItem::Pattern { .. } | StyleItem::Stroke { brush: None, pattern: None, .. })
++    }) && st.looks.iter().all(|look| look.effects.is_empty());
+     st.stacked = !st.uneven
+         && st.plain
+         && !st.pathfinder
+         && !st.moves_outline()
+-        && st.items.iter().all(|i| {
+-            matches!(i, StyleItem::Fill(_) | StyleItem::Gradient { .. } | StyleItem::Pattern { .. } | StyleItem::Stroke { brush: None, pattern: None, .. })
+-        })
+-        && st.looks.iter().all(|l| l.effects.is_empty())
++        && (solid_rows || plain_rows)
+         && st.effects.iter().all(any_object_takes)
+         // A pattern fill under the object's effects keeps the drawn look, a conservative rule: in
+         // one file a Scribble over a pattern fill drew unlike its look, its tiles placed as the

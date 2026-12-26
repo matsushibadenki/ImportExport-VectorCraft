@@ -35,3 +35,27 @@ const original=fs.readFileSync(file,'utf8');
 const local=original.replace(/^([\w-]+) = \{ (?:version = "[^"]+", )?git = "https:\/\/github.com\/storytold\/craft-libs", rev = "[0-9a-f]+"/gm,
   (all,name)=>paths.has(name)?name+' = { path = "../craft-libs/'+paths.get(name)+'"':all);
 if(local!==original)fs.writeFileSync(file,local);
+
+// Apply the Illustrator interoperability patches in order. Later patches overlap
+// the reverse checks for earlier patches.
+const patches=[
+  'vectorcraft-ai-appearance.patch',
+  'vectorcraft-ai-tablet-brushes.patch',
+  'vectorcraft-ai-pen-input.patch'
+].map(file=>fs.readFileSync('patches/'+file));
+const apply=(patch,...args)=>execFileSync('git',['-C','upstream/vectorcraft','apply',...args],{
+  input:patch,stdio:['pipe','pipe','pipe']
+});
+const applied=patch=>{
+  try {
+    apply(patch,'--reverse','--check');
+    return true;
+  } catch {
+    return false;
+  }
+};
+const lastApplied=patches.findLastIndex(applied);
+for (const patch of patches.slice(lastApplied+1)) {
+  apply(patch,'--check');
+  apply(patch);
+}

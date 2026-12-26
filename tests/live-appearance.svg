@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440pt" height="220pt" viewBox="0 0 440 220">
+  <path id="Variable" d="M20 40C65 5 100 90 170 45" fill="none" stroke="#296745" stroke-width="14"/>
+  <path id="Calligraphy" d="M20 100C65 65 100 150 170 105" fill="none" stroke="#aa3520" stroke-width="1.8"/>
+  <path id="ArtBrush" d="M20 160C65 125 100 210 170 165" fill="none" stroke="#26779c" stroke-width="1.25"/>
+  <path id="Effects" d="M235 40H344V144H235Z" fill="#579ac9" stroke="#7e4d92" stroke-width="4"/>
+  <path id="BrushArt" d="M0 5 32 0 50 5 32 10Z" fill="black"/>
+</svg>

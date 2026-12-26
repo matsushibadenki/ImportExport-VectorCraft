@@ -7,10 +7,10 @@ use sha2::{Digest, Sha256};
 const KEY: &str = "io.vectorcraft.bridge.illustrator.v1";
 
 #[derive(Serialize, Deserialize)]
-struct Snapshot {
-    encoding: String,
+pub(crate) struct Snapshot {
+    pub(crate) encoding: String,
     version: u32,
-    pgf: String,
+    pub(crate) pgf: String,
     digest: String,
 }
 
@@ -44,7 +44,7 @@ fn valid(s: &Snapshot) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"+/=\n".contains(&b))
 }
 
-pub fn attach(doc: &mut Document, source: &str) -> Result<()> {
+pub(crate) fn read(source: &str) -> Result<Snapshot> {
     let (_, tail) = source
         .rsplit_once("<i:aipgf ")
         .ok_or("Illustrator did not export editable data")?;
@@ -64,7 +64,7 @@ pub fn attach(doc: &mut Document, source: &str) -> Result<()> {
         data.push(block.split_ascii_whitespace().collect::<String>());
         remaining = rest.trim_start();
     }
-    let mut snap = Snapshot {
+    let snap = Snapshot {
         encoding: attr(tag, "i:pgfEncoding")?.to_string(),
         version: attr(tag, "i:pgfVersion")?.parse()?,
         pgf: data.join("\n"),
@@ -73,6 +73,10 @@ pub fn attach(doc: &mut Document, source: &str) -> Result<()> {
     if !valid(&snap) {
         return Err("Unsupported Illustrator PGF encoding".into());
     }
+    Ok(snap)
+}
+
+pub(crate) fn attach(doc: &mut Document, mut snap: Snapshot) -> Result<()> {
     let normalized = vc::load(&vc::save_with(
         doc,
         &vc::SaveOptions {

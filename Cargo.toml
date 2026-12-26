@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64 = "0.22"
+flate2 = "1"
+vectorcraft-eps = { path = "upstream/vectorcraft/crates/eps" }
+vectorcraft-pdf = { path = "upstream/vectorcraft/crates/pdf" }
 vectorcraft-format = { path = "upstream/vectorcraft/crates/format" }
 vectorcraft-doc = { path = "upstream/vectorcraft/crates/doc" }
 vectorcraft-svg = { path = "upstream/vectorcraft/crates/svg" }
@@ -27,3 +31,8 @@ opt-level = 2
 [patch.crates-io]
 skrifa = { path = "upstream/craft-libs/vendor/skrifa" }
 linesweeper = { path = "upstream/craft-libs/vendor/linesweeper" }
+hayro-syntax = { path = "upstream/craft-libs/vendor/hayro-syntax" }
+hayro-interpret = { path = "upstream/craft-libs/vendor/hayro-interpret" }
+hayro-cmap = { path = "upstream/craft-libs/vendor/hayro-cmap" }
+hayro-postscript = { path = "upstream/craft-libs/vendor/hayro-postscript" }
+krilla = { path = "upstream/craft-libs/vendor/krilla" }

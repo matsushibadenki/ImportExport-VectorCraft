@@ -1,0 +1,584 @@
+diff --git a/crates/eps/src/ai_editing/writer/brushes.rs b/crates/eps/src/ai_editing/writer/brushes.rs
+--- a/crates/eps/src/ai_editing/writer/brushes.rs
++++ b/crates/eps/src/ai_editing/writer/brushes.rs
+@@ -630,11 +630,6 @@
+         if !matches!(st.paint, Paint::Solid { .. }) || st.overprint || !ai_ops::dash_fits(st) {
+             return None;
+         }
+-        if matches!(&kind, BrushKind::Scatter(_) | BrushKind::Pattern(_) | BrushKind::Bristle(_))
+-            && (st.pressure.is_some() || st.tilt.is_some() || st.bearing.is_some() || st.rotation.is_some() || st.wheel.is_some())
+-        {
+-            return None;
+-        }
+         let ops = self.color_ops(&st.paint, true);
+         let mut d = String::new();
+         let title = match &kind {
+diff --git a/crates/eps/src/ai_editing/writer/styles.rs b/crates/eps/src/ai_editing/writer/styles.rs
+--- a/crates/eps/src/ai_editing/writer/styles.rs
++++ b/crates/eps/src/ai_editing/writer/styles.rs
+@@ -7,6 +7,7 @@
+ //! object is written as its drawn look alone. Style texts are kept parsed for the save, up to a
+ //! limit ([`Parsed`]).
+ 
++use crate::ai_tablet::TabletData;
+ use std::borrow::Cow;
+ use std::collections::{HashMap, HashSet};
+ use std::fmt::Write;
+@@ -117,8 +118,12 @@
+ /// Whether `n` may be written with an art style ([`styled_objects`]).
+ fn candidate(n: &Node) -> bool {
+     let brushed = brushed(n) && matches!(n.kind, NodeKind::Path { .. } | NodeKind::Compound { .. });
+-    let styled = !n.appearance.effects.is_empty() || n.extras().graphic_style.is_some() || brushed
+-        || solid_paint_stack(n) || advanced_solid_rows(n) || painted_type(n);
++    let styled = !n.appearance.effects.is_empty()
++        || n.extras().graphic_style.is_some()
++        || brushed
++        || solid_paint_stack(n)
++        || advanced_solid_rows(n)
++        || painted_type(n);
+     if !styled || n.knockout_shape {
+         return false;
+     }
+@@ -185,8 +190,7 @@
+         if !matches!(item.paint(), Paint::Solid { .. }) || !item.effects().iter().all(ai_ops::editable_row_effect) {
+             return false;
+         }
+-        advanced |= !item.effects().is_empty()
+-            || matches!(item, AppearanceItem::Stroke(st) if st.brush.is_some() || st.profile.is_some());
++        advanced |= !item.effects().is_empty() || matches!(item, AppearanceItem::Stroke(st) if st.brush.is_some() || st.profile.is_some());
+     }
+     advanced
+ }
+@@ -894,7 +898,7 @@
+     /// else a style of its own; `None` when the reader wouldn't read the object as it is with
+     /// either. A gradient fill is placed on `n`'s outline, as the object draws it. A style of its own
+     /// that isn't written leaves no gradient definition or warning behind.
+-    pub(super) fn object_style(&mut self, n: &Node, orig: &Node) -> Option<String> {
++    fn object_style(&mut self, n: &Node, orig: &Node, has_tablet: bool) -> Option<String> {
+         if let NodeKind::Group { children, .. } = &orig.kind
+             && bakes_members(orig)
+             && !children.iter().all(|c| self.member_keeps_outline(c))
+@@ -908,7 +912,7 @@
+             && g.transparency_matches(orig)
+             && g.appearance_on(orig).approx_eq(&orig.appearance)
+             && !filled_even_odd(orig)
+-            && object_reads(orig, text, &mut self.styles.parsed)
++            && object_reads(orig, text, &mut self.styles.parsed, has_tablet)
+         {
+             return Some(name.clone());
+         }
+@@ -926,7 +930,7 @@
+         let rule = object_rule(orig);
+         let text = self
+             .style_text(&orig.appearance, Xy::of(orig), path.as_ref().map(|p| (p, rule)))
+-            .filter(|t| object_reads(orig, t, &mut self.styles.parsed) && (!brushed || self.brushed_style_reads(t)));
++            .filter(|t| object_reads(orig, t, &mut self.styles.parsed, has_tablet) && (!brushed || self.brushed_style_reads(t)));
+         let Some(text) = text else {
+             if let Some(mark) = saved.0 {
+                 self.gradient_rollback(mark);
+@@ -977,8 +981,9 @@
+     /// baking made into its outlines warns here when it is written as them.
+     pub(super) fn with_style(&mut self, n: &Node, orig: &Node) -> bool {
+         let NodeKind::Text(t) = &orig.kind else {
+-            let Some(name) = self.object_style(n, orig) else { return false };
+-            self.styled_object(n, orig, &name, None);
++            let Ok(tablet) = TabletData::for_object(orig) else { return false };
++            let Some(name) = self.object_style(n, orig, tablet.is_some()) else { return false };
++            self.styled_object(n, orig, &name, None, tablet.as_ref());
+             return true;
+         };
+         self.styled.remove(&orig.id);
+@@ -989,9 +994,9 @@
+             TYPE_STYLES_TRIED.set(TYPE_STYLES_TRIED.get() + 1);
+             let before = self.texts.written();
+             let typed = self.styled_type(orig.id, t);
+-            name = typed.as_ref().and_then(|_| self.object_style(n, orig));
++            name = typed.as_ref().and_then(|_| self.object_style(n, orig, false));
+             let written = match (&name, &typed) {
+-                (Some(name), Some(typed)) => self.styled_object(n, orig, name, Some(typed)),
++                (Some(name), Some(typed)) => self.styled_object(n, orig, name, Some(typed), None),
+                 _ => false,
+             };
+             if !written {
+@@ -1041,7 +1046,7 @@
+     /// room for them, nothing is written (false), and the object counts neither as written with its
+     /// graphic style nor as written with a brush on its stroke. An image written as an image takes
+     /// one of the reader's checks ([`Self::check_left`]).
+-    fn styled_object(&mut self, n: &Node, orig: &Node, name: &str, typed: Option<&StyledType>) -> bool {
++    fn styled_object(&mut self, n: &Node, orig: &Node, name: &str, typed: Option<&StyledType>, tablet: Option<&TabletData>) -> bool {
+         let own = match &orig.kind {
+             NodeKind::Path { path, .. } => super::object_count(path.subpaths.iter().filter(|sp| !sp.anchors.is_empty()).count()),
+             NodeKind::Compound { .. } => super::object_count(compound_path(orig).subpaths.iter().filter(|sp| !sp.anchors.is_empty()).count()),
+@@ -1126,6 +1131,9 @@
+                 }
+             }
+         }
++        if let Some(samples) = tablet {
++            samples.write(&mut self.body);
++        }
+         self.dictionary(orig);
+         self.bound_type = None;
+         self.hidden -= 1;
+@@ -1295,7 +1303,7 @@
+ /// the pieces of art with no fill, as the filter's `ExtractUnpainted` is on, the value the reader
+ /// reads. Type takes any style without Pathfinder effects that has a fill, a stroke or an effect,
+ /// with its characters where the style has them. `parsed` holds the texts already parsed.
+-fn object_reads(n: &Node, text: &str, parsed: &mut Parsed) -> bool {
++fn object_reads(n: &Node, text: &str, parsed: &mut Parsed, has_tablet: bool) -> bool {
+     let Some(st) = parsed.get(text) else { return false };
+     let own = n.appearance.fill().map(|f| &f.paint).filter(|p| matches!(p, Paint::Gradient(_)));
+     let Some(mut read) = crate::import::read_parsed_style(st, own) else { return false };
+@@ -1319,7 +1327,11 @@
+         // A path's contents are nothing: the reader keeps the object's own.
+         read.appearance.contents_index = n.appearance.contents_index;
+     }
+-    let expected = appearance_in_path_coords(&n.appearance, node_closure(n));
++    let mut expected = appearance_in_path_coords(&n.appearance, node_closure(n));
++    if has_tablet {
++        // Pen curves reside on the path. The parsed style holds the brush and its settings.
++        TabletData::clear_from_style(expected.to_mut());
++    }
+     same_appearance(&read.appearance, &expected)
+ }
+ 
+diff --git a/crates/eps/src/ai_editing.rs b/crates/eps/src/ai_editing.rs
+--- a/crates/eps/src/ai_editing.rs
++++ b/crates/eps/src/ai_editing.rs
+@@ -1075,6 +1075,7 @@
+     } else {
+         let _ = writeln!(s, "%%Creator: {CREATOR_TEXT}\n%%AI8_CreatorVersion: {CREATOR_VERSION}");
+     }
++    let _ = writeln!(s, "%{}", crate::ai_tablet::INPUT_HEADER);
+     if !doc.patterns.is_empty() {
+         let _ = writeln!(s, "%{PATTERN_RASTER_CANVAS}");
+     }
+diff --git a/crates/eps/src/ai_tablet.rs b/crates/eps/src/ai_tablet.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/eps/src/ai_tablet.rs
+@@ -0,0 +1,213 @@
++//! Tablet profiles attached to a path in Illustrator editing data.
++//!
++//! Each `(…) Xt n XD` record carries one channel as ASCII hexadecimal pairs of
++//! bytes. The first byte is distance along the path in percent, the second is
++//! the pen reading. Channel order matches Illustrator's tablet-data suite.
++
++use std::fmt::Write;
++
++use vectorcraft_doc::{AngleProfile, Appearance, AppearanceItem, Node, NodeKind, PressureProfile, StrokeLayer};
++
++const CHANNELS: usize = 5;
++pub(crate) const MAX_HEX: usize = PressureProfile::MAX_POINTS * 4;
++const DISTANCE_MAX: u8 = 100;
++// Illustrator reads a byte in units of 1/256, then saves by rounding the
++// reading times 255. Recover an input byte that saves to the same code.
++const INPUT_VALUE_SCALE: f64 = 256.0;
++pub(crate) const INPUT_HEADER: &str = "%VectorCraftTabletEncoding: InputBytes";
++
++fn reading(byte: u8, input_bytes: bool) -> f64 {
++    f64::from(if !input_bytes && byte > 128 { byte.saturating_add(1) } else { byte }) / INPUT_VALUE_SCALE
++}
++
++type Curve<'a> = Option<&'a [(f64, f64)]>;
++
++#[derive(Default)]
++pub(crate) struct TabletData {
++    curves: [Option<Vec<[u8; 2]>>; CHANNELS],
++}
++
++impl TabletData {
++    pub(crate) fn read_channel(&mut self, channel: f64, text: &[u8]) -> Option<()> {
++        if !(0.0..CHANNELS as f64).contains(&channel) || channel.fract() != 0.0 || text.len() < 4 || text.len() > MAX_HEX {
++            return None;
++        }
++        let entry = self.curves.get_mut(channel as usize)?;
++        if entry.is_some() || text.len() % 4 != 0 {
++            return None;
++        }
++        let mut points: Vec<[u8; 2]> = Vec::with_capacity(text.len() / 4);
++        let nibble = |c: u8| (c as char).to_digit(16).map(|n| n as u8);
++        let byte = |a, b| Some(nibble(a)? * 16 + nibble(b)?);
++        for part in text.chunks_exact(4) {
++            let offset = byte(part[0], part[1])?;
++            let value = byte(part[2], part[3])?;
++            if offset > DISTANCE_MAX || points.last().is_some_and(|p| p[0] > offset) {
++                return None;
++            }
++            points.push([offset, value]);
++        }
++        *entry = Some(points);
++        Some(())
++    }
++
++    pub(crate) fn apply(&self, appearance: &mut Appearance, input_bytes: bool) {
++        let points = |channel: usize, convert: fn(f64) -> f64| {
++            self.curves[channel]
++                .as_ref()
++                .map(|curve| curve.iter().map(move |&[at, v]| (f64::from(at) / f64::from(DISTANCE_MAX), convert(reading(v, input_bytes)))))
++        };
++        let angle = |id| {
++            // Keep the original sample positions and unwrap adjacent direction samples.
++            // Illustrator measures both angles clockwise, with byte 128 at zero.
++            let angles = points(id, |v| 360.0 * (0.5 - v))?;
++            let mut last = None;
++            let points = angles
++                .map(|(t, angle)| {
++                    let angle = last.map_or(angle, |prev| prev + craft_geom::normalize_deg(angle - prev));
++                    last = Some(angle);
++                    (t, angle)
++                })
++                .collect();
++            Some(AngleProfile { points })
++        };
++        let pressure = pressure_profile(points(0, |v| v));
++        let wheel = pressure_profile(points(1, |v| v));
++        let tilt = pressure_profile(points(2, |v| 1.0 - v));
++        let bearing = angle(3);
++        let rotation = angle(4);
++        for item in &mut appearance.items {
++            if let AppearanceItem::Stroke(stroke) = item
++                && stroke.brush.is_some()
++            {
++                stroke.pressure = pressure.clone();
++                stroke.wheel = wheel.clone();
++                stroke.tilt = tilt.clone();
++                stroke.bearing = bearing.clone();
++                stroke.rotation = rotation.clone();
++            }
++        }
++    }
++
++    /// A path stores one set of curves shared by its brushed appearance rows.
++    pub(crate) fn for_object(node: &Node) -> Result<Option<Self>, ()> {
++        let mut common = None;
++        let mut brushed = 0;
++        let mut sampled = 0;
++        for item in &node.appearance.items {
++            let AppearanceItem::Stroke(stroke) = item else { continue };
++            if stroke.paint.is_none() {
++                continue;
++            }
++            let curves = stroke_curves(stroke);
++            if curves.iter().any(Option::is_some) {
++                if stroke.brush.is_none() || common.is_some_and(|other| other != curves) {
++                    return Err(());
++                }
++                common = Some(curves);
++                sampled += 1;
++            }
++            if stroke.brush.is_some() {
++                brushed += 1;
++            }
++        }
++        let Some(common) = common else { return Ok(None) };
++        if !matches!(&node.kind, NodeKind::Path { path, clipping: false, guide: false, .. } if path.subpaths.len() == 1) || brushed != sampled {
++            return Err(());
++        }
++        let mut data = Self::default();
++        for (channel, curve) in common.into_iter().enumerate() {
++            if let Some(points) = curve {
++                data.curves[channel] = Some(encode_curve(channel, points).ok_or(())?);
++            }
++        }
++        Ok(Some(data))
++    }
++
++    pub(crate) fn write(&self, dst: &mut String) {
++        for (channel, curve) in self.curves.iter().enumerate() {
++            let Some(curve) = curve else { continue };
++            dst.push('(');
++            for [at, value] in curve {
++                let _ = write!(dst, "{at:02X}{value:02X}");
++            }
++            let _ = writeln!(dst, ") Xt {channel} XD");
++        }
++    }
++
++    pub(crate) fn clear_from_style(appearance: &mut Appearance) {
++        for item in &mut appearance.items {
++            if let AppearanceItem::Stroke(stroke) = item {
++                stroke.pressure = None;
++                stroke.tilt = None;
++                stroke.bearing = None;
++                stroke.rotation = None;
++                stroke.wheel = None;
++            }
++        }
++    }
++}
++
++fn pressure_profile(points: Option<impl Iterator<Item = (f64, f64)>>) -> Option<PressureProfile> {
++    points.map(|points| PressureProfile { points: points.collect() })
++}
++
++fn stroke_curves(stroke: &StrokeLayer) -> [Curve<'_>; CHANNELS] {
++    [
++        stroke.pressure.as_ref().map(|p| p.points.as_slice()),
++        stroke.wheel.as_ref().map(|p| p.points.as_slice()),
++        stroke.tilt.as_ref().map(|p| p.points.as_slice()),
++        stroke.bearing.as_ref().map(|p| p.points.as_slice()),
++        stroke.rotation.as_ref().map(|p| p.points.as_slice()),
++    ]
++}
++
++fn encode_curve(channel: usize, points: &[(f64, f64)]) -> Option<Vec<[u8; 2]>> {
++    if points.is_empty() || points.len() > PressureProfile::MAX_POINTS {
++        return None;
++    }
++    let mut wire = Vec::with_capacity(points.len().max(2));
++    let angular = channel >= 3;
++    let mut push = |t: f64, v: f64| {
++        let fraction = match channel {
++            2 => 1.0 - v,
++            3 | 4 => 0.5 - craft_geom::normalize_deg(v) / 360.0,
++            _ => v,
++        };
++        wire.push([(t * f64::from(DISTANCE_MAX)).round() as u8, (fraction * INPUT_VALUE_SCALE).round() as u8]);
++    };
++    let mut previous: Option<(f64, f64)> = None;
++    for &(at, value) in points {
++        if !(0.0..=1.0).contains(&at) || !value.is_finite() || (!angular && !(0.0..=1.0).contains(&value)) {
++            return None;
++        }
++        if let Some((before, start)) = previous {
++            if at < before {
++                return None;
++            }
++            // Angular curves use running degrees. Keep enough intermediate samples that
++            // the receiving application can recover the direction through the wrap.
++            if angular {
++                let turns = ((value - start).abs() / 120.0).ceil();
++                let slots = (at * f64::from(DISTANCE_MAX)).round() - (before * f64::from(DISTANCE_MAX)).round();
++                if turns > 1.0 && turns > slots {
++                    return None;
++                }
++                for step in 1..turns as u8 {
++                    let fraction = f64::from(step) / turns;
++                    push(before + (at - before) * fraction, start + (value - start) * fraction);
++                }
++            }
++        } else if at > 0.0 {
++            push(0.0, value);
++        }
++        push(at, value);
++        previous = Some((at, value));
++    }
++    if let Some((at, value)) = previous
++        && at < 1.0
++    {
++        push(1.0, value);
++    }
++    (wire.len() <= PressureProfile::MAX_POINTS).then_some(wire)
++}
+diff --git a/crates/eps/src/import/ai/read/directives.rs b/crates/eps/src/import/ai/read/directives.rs
+--- a/crates/eps/src/import/ai/read/directives.rs
++++ b/crates/eps/src/import/ai/read/directives.rs
+@@ -96,6 +96,10 @@
+             }
+             if bytes == crate::ai_editing::PATTERN_RASTER_CANVAS.as_bytes() {
+                 self.pattern_raster_canvas = true;
++                return Ok(());
++            }
++            if bytes == crate::ai_tablet::INPUT_HEADER.as_bytes() {
++                self.tablet_input_bytes = true;
+                 return Ok(());
+             }
+             if bytes == crate::ai_editing::TEMPLATE_LAYERS_FLAGGED.as_bytes() {
+diff --git a/crates/eps/src/import/ai/read/ops.rs b/crates/eps/src/import/ai/read/ops.rs
+--- a/crates/eps/src/import/ai/read/ops.rs
++++ b/crates/eps/src/import/ai/read/ops.rs
+@@ -159,14 +159,24 @@
+         }
+     }
+ 
+-    /// `(…) Xt n XD`: samples of the pen along the object before it. They aren't read, so the object
+-    /// keeps its drawn look when its style has a brush with a setting that varies with the pen ([`Self::style_marker`]).
+-    fn pen_samples_op(&mut self) {
+-        if !self.after_object || self.pen_samples.len() >= MAX_NODES {
++    /// `(…) Xt n XD`: a pen-input channel for the object immediately before it.
++    fn pen_samples_op(&mut self, vals: &[V]) {
++        let hex = self.tablet_hex.take();
++        if !self.after_object {
+             return;
+         }
+-        if let Some(n) = self.frames.last().and_then(|f| f.children.last()) {
+-            self.pen_samples.insert(n.id);
++        let Some(node) = self.frames.last().and_then(|f| f.children.last()) else { return };
++        if self.pen_samples.as_ref().is_none_or(|(id, _)| *id != node.id) {
++            self.pen_samples = Some((node.id, Some(crate::ai_tablet::TabletData::default())));
++        }
++        if let Some((_, data @ Some(_))) = &mut self.pen_samples {
++            let read = match (vals, hex) {
++                ([V::Num(channel)], Some(hex)) => data.as_mut().and_then(|data| data.read_channel(*channel, &hex)),
++                _ => None,
++            };
++            if read.is_none() {
++                *data = None;
++            }
+         }
+     }
+ 
+@@ -213,6 +223,9 @@
+     /// The operator `w`, but for the placed file it ends ([`Self::op`]).
+     #[inline(never)]
+     fn apply_op(&mut self, w: &str, hidden: bool) -> Result<(), String> {
++        if w != "XD" {
++            self.tablet_hex = None;
++        }
+         if self.blend_record.is_some() {
+             self.end_blend();
+         }
+@@ -518,7 +531,15 @@
+                     self.end_envelope();
+                 }
+             }
+-            "XD" => self.pen_samples_op(),
++            "Xt" => {
++                if let [V::Str(hex)] = vals.as_slice()
++                    && self.after_object
++                    && hex.len() <= crate::ai_tablet::MAX_HEX
++                {
++                    self.tablet_hex = Some(hex.clone());
++                }
++            }
++            "XD" => self.pen_samples_op(&vals),
+             _ if IGNORED.contains(&w) => {}
+             // Before the art, the setup runs procedures of the printing format.
+             _ if self.frames.is_empty() => {}
+@@ -893,9 +914,12 @@
+         } else {
+             look
+         };
+-        // A style read here: the object, painted as it says. An object with samples of the pen
+-        // keeps its drawn look when its brush follows the pen. The recorded samples aren't read.
+-        let sampled = self.pen_samples.contains(&object.id);
++        // A style read here: the object, painted as it says, with the pen samples belonging to
++        // the editable path rather than the style definition or its drawn look.
++        let samples = self.pen_samples.take().filter(|(id, _)| *id == object.id);
++        let unread_samples = samples
++            .as_ref()
++            .is_some_and(|(_, data)| data.is_none() || !matches!(&object.kind, NodeKind::Path { path, .. } if path.subpaths.len() == 1));
+         let follows_pen = |st: &ArtStyle| {
+             st.items.iter().any(|i| match i {
+                 StyleItem::Stroke { brush: Some((_, settings)), .. } => settings.follows_pen(),
+@@ -907,7 +931,7 @@
+         // or a compound path, in a brush's art, and once no check is left.
+         let centered = self.styles.get(&style).is_some_and(|st| centered_with_look(object, look, st));
+         let unchecked = centered && !can_check_widths(object, self.in_brush_art, self.dash_checks);
+-        let appearance = self.styles.get(&style).filter(|st| !unchecked && !(sampled && follows_pen(st))).and_then(|st| {
++        let appearance = self.styles.get(&style).filter(|st| !unchecked && !(unread_samples && follows_pen(st))).and_then(|st| {
+             styled(
+                 object,
+                 look,
+@@ -925,6 +949,9 @@
+                 },
+             )
+             .map(|mut appearance| {
++                if let Some((_, Some(samples))) = samples.as_ref().filter(|_| !unread_samples) {
++                    samples.apply(&mut appearance, self.tablet_input_bytes);
++                }
+                 // Strokes and effects at the document's scale, as the art (a Large Canvas copy's is scaled up).
+                 let k = space.determinant().abs().sqrt();
+                 if k.is_finite() && k > 0.0 && (k - 1.0).abs() > 1e-9 {
+diff --git a/crates/eps/src/import/ai/read/types.rs b/crates/eps/src/import/ai/read/types.rs
+--- a/crates/eps/src/import/ai/read/types.rs
++++ b/crates/eps/src/import/ai/read/types.rs
+@@ -479,8 +479,6 @@
+     // Path resolution (`Ar`, §12): how finely curves print.
+     "Ar",
+     "Xs",
+-    // The samples of the pen that `XD` notes on the object before them (`Reader::pen_samples`).
+-    "Xt",
+     "Xi",
+     "XI",
+     "LB2",
+diff --git a/crates/eps/src/import/ai/read.rs b/crates/eps/src/import/ai/read.rs
+--- a/crates/eps/src/import/ai/read.rs
++++ b/crates/eps/src/import/ai/read.rs
+@@ -742,10 +742,13 @@
+     /// drawn look (see [`Self::style_marker`]): the look of an object around them keeps them. They
+     /// stay in `hidden_ids`, by which a story also written plainly loses its copy on `%_` lines.
+     kept_type: HashSet<NodeId>,
+-    /// Objects followed by samples of the pen (`(…) Xt n XD`), which aren't read: such an object
+-    /// whose style has a Calligraphic brush that varies with the pen keeps its drawn look (see
+-    /// [`Self::style_marker`]).
+-    pen_samples: HashSet<NodeId>,
++    /// The hex string from `Xt` for the immediately following `XD`.
++    tablet_hex: Option<Vec<u8>>,
++    /// VectorCraft wrote input bytes for Illustrator to load and then re-encode.
++    tablet_input_bytes: bool,
++    /// Samples on the last path. An invalid or unknown record keeps the drawn look of a
++    /// pen-driven brush.
++    pen_samples: Option<(NodeId, Option<crate::ai_tablet::TabletData>)>,
+     /// The gradient mesh being read (`/Mesh X!` … `/End X!`), and whether it started on a `%_` line.
+     mesh: Option<(super::mesh::MeshReader, bool)>,
+     /// [`Structure::mixed_inks`].
+@@ -1051,7 +1054,9 @@
+             type_left_plain: Vec::new(),
+             type_beside: types::MAX_NODES,
+             kept_type: HashSet::new(),
+-            pen_samples: HashSet::new(),
++            tablet_hex: None,
++            tablet_input_bytes: false,
++            pen_samples: None,
+             group_ended: false,
+             mesh_ended: false,
+             layer_state: None,
+diff --git a/crates/eps/src/import/ai/tests.rs b/crates/eps/src/import/ai/tests.rs
+--- a/crates/eps/src/import/ai/tests.rs
++++ b/crates/eps/src/import/ai/tests.rs
+@@ -14293,17 +14293,35 @@
+ /// Samples of the pen along a path (`(…) Xt n XD`), as they follow its own lines.
+ const PEN_SAMPLES: &str = "%_(00FE64FE) Xt 0 XD\n%_(00006400) Xt 1 XD\n%_(00986498) Xt 2 XD\n%_(009E649E) Xt 3 XD\n%_(007F647F) Xt 4 XD\n";
+ 
+-/// A path with a Calligraphic brush that varies with the pen, followed by samples of the pen, comes
+-/// in as its drawn look alone, with the note that says so: the samples aren't read, and the brush
+-/// would draw it at the pen's middle values. Its own path doesn't come in beside the look. A brush
+-/// that doesn't follow the pen draws such a path the same without the samples, so it comes in
+-/// brushed.
+-#[test]
+-fn a_brushed_path_with_samples_of_the_pen_keeps_its_drawn_look() {
++/// A brushed path keeps its own pen samples, with no samples inherited by the next path.
++#[test]
++fn a_brushed_path_keeps_its_tablet_channels() {
++    let def = plugin_object(CALLIGRAPHIC, "Six D", SIX_D);
++    let style = brushed_style("Six D", 0.5, SIX_D_SETTINGS, [2, 5, 6], 0);
++    let plain = brushed_path();
++    let sampled = plain.replace("%_n\n", &format!("%_n\n{PEN_SAMPLES}"));
++    let r = read_ok(&format!("{def}{style}{}", layer(&format!("{sampled}{plain}"))));
++    let a = art(&r.doc);
++    assert_eq!(a.len(), 2, "{a:#?}");
++    assert!(a.iter().all(|n| matches!(n.kind, NodeKind::Path { .. })), "{a:#?}");
++    let stroke = a[0].appearance.stroke().unwrap();
++    assert_eq!(stroke.brush.as_deref(), Some("Six D"));
++    assert_eq!(stroke.pressure.as_ref().unwrap().points, [(0.0, 255.0 / 256.0), (1.0, 255.0 / 256.0)]);
++    assert_eq!(stroke.wheel.as_ref().unwrap().points, [(0.0, 0.0), (1.0, 0.0)]);
++    assert_eq!(stroke.tilt.as_ref().unwrap().points[0].1, 1.0 - 153.0 / 256.0);
++    assert_eq!(stroke.bearing.as_ref().unwrap().points[0].1, 360.0 * (0.5 - 159.0 / 256.0));
++    assert_eq!(stroke.rotation.as_ref().unwrap().points[0].1, 360.0 * (0.5 - 127.0 / 256.0));
++    assert!(a[1].appearance.stroke().unwrap().pressure.is_none());
++}
++
++/// Malformed samples keep the drawn look for a pen-driven brush and remain scoped to their path.
++#[test]
++fn a_brushed_path_with_invalid_tablet_samples_keeps_its_drawn_look() {
+     // GUARDS: the path came in beside its look, unpainted, and the note was missing.
+     let def = plugin_object(CALLIGRAPHIC, "Six D", SIX_D);
+     let style = brushed_style("Six D", 0.5, SIX_D_SETTINGS, [2, 5, 6], 0);
+-    let path = brushed_path().replace("%_n\n", &format!("%_n\n{PEN_SAMPLES}"));
++    let malformed = PEN_SAMPLES.replace("00FE64FE", "00FE65FE");
++    let path = brushed_path().replace("%_n\n", &format!("%_n\n{malformed}"));
+     let r = read_ok(&format!("{def}{style}{}", layer(&path)));
+     let a = art(&r.doc);
+     assert_eq!(a.len(), 1, "{a:#?}");
+diff --git a/crates/eps/src/lib.rs b/crates/eps/src/lib.rs
+--- a/crates/eps/src/lib.rs
++++ b/crates/eps/src/lib.rs
+@@ -40,6 +40,7 @@
+ mod ai_editing;
+ mod ai_graph;
+ mod ai_ops;
++mod ai_tablet;
+ pub mod dcs;
+ mod gradient_key;
+ mod import;

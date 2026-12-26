@@ -11,7 +11,22 @@ const ext='target/extension-'+arch;
 const app='vectorcraft-illustrator'+(win?'.exe':'');
 const pluginName='ImportExport-VectorCraft';
 const photoName = 'ImportExport-PhotoCraft';
-const photoPackage = process.env.PHOTOCRAFT_PACKAGE_DIR || path.join('..', 'PhotoCraft', 'dist', win ? 'windows' : '', photoName);
+const photoScript = photoName + '.jsxinc';
+const defaultPhotoPackages = [
+  path.join('..', 'PhotoCraft', 'dist', 'illustrator', win ? 'windows' : '', photoName),
+  path.join('..', 'PhotoCraft', 'dist', win ? 'windows' : '', photoName),
+];
+function isIllustratorPhotoPackage(folder) {
+  const script = path.join(folder, photoScript);
+  if (!fs.existsSync(script)) return false;
+  const source = fs.readFileSync(script, 'utf8');
+  return /function\s+write\s*\(\s*doc\s*,\s*file\s*,\s*separate\s*\)/.test(source)
+    && source.includes('ExportOptionsPNG24');
+}
+const photoPackage = process.env.PHOTOCRAFT_PACKAGE_DIR || defaultPhotoPackages.find(isIllustratorPhotoPackage);
+if (photoPackage && !isIllustratorPhotoPackage(photoPackage)) {
+  throw Error('PHOTOCRAFT_PACKAGE_DIR must contain the Illustrator edition of ImportExport-PhotoCraft.');
+}
 const zxp='dist/'+pluginName+'-'+arch+'.zxp';
 const sign=process.env.ZXP_SIGN_CMD||'target/tools/ZXPSignCmd'+(win?'.exe':'');
 const run=(c,args)=>execFileSync(c,args,{stdio:'inherit'});
@@ -27,7 +42,7 @@ if(!win){
   run('codesign',['--force','--sign','-',ext+'/bin/'+app]);
   run('codesign',['--verify',ext+'/bin/'+app]);
 }
-if (process.env.PHOTOCRAFT_PACKAGE_DIR || fs.existsSync(photoPackage)) {
+if (photoPackage) {
   const photoDestination = path.join(ext, 'photocraft');
   const module = photoName + (win ? '.dll' : '.bundle');
   if (!win) {
@@ -39,14 +54,14 @@ if (process.env.PHOTOCRAFT_PACKAGE_DIR || fs.existsSync(photoPackage)) {
     }
   }
   fs.mkdirSync(photoDestination);
-  const files = [module, photoName + '.jsxinc', 'Notices'];
+  const files = [module, photoScript, 'Notices'];
   if (win) files.push('pcraft-engine.exe');
   for (const file of files) {
     fs.cpSync(path.join(photoPackage, file), path.join(photoDestination, file), {recursive: true});
   }
   console.log('Bundled PhotoCraft from ' + photoPackage);
 } else {
-  console.log('PhotoCraft package not found. Building with VectorCraft support only.');
+  console.log('No Illustrator-compatible PhotoCraft package found. Building with VectorCraft support only.');
 }
 const notices=[];
 for(const repo of ['vectorcraft','craft-libs']){
