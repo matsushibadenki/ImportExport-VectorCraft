@@ -189,7 +189,7 @@ pub fn decode_with_template(
     if let Some(template) = template
         && !outlines
         && !boards.is_empty()
-        && editable_ai::has_appearance(&doc)
+        && editable_ai::needs_editable_ai(&doc)
     {
         match editable_ai::export(&doc) {
             Ok((bytes, warnings, stacks)) => {
@@ -272,14 +272,14 @@ pub fn encode_layout(
     vectorcraft_text::FontDb::global().load_system_fonts();
     let mut editing_notes = Vec::new();
     let imported = snapshot.as_ref().and_then(|snapshot| {
-        let (doc, warnings) = match editable_ai::import(snapshot) {
+        let (mut doc, warnings) = match editable_ai::import(snapshot) {
             Ok(imported) => imported,
             Err(err) => {
                 editing_notes.push(format!("Used SVG artwork because Illustrator editing data could not be read. {err}"));
                 return None;
             }
         };
-        if !editable_ai::has_appearance(&doc) {
+        if !editable_ai::needs_editable_ai(&doc) {
             editing_notes.extend(
                 warnings.into_iter().filter(|note| note.ends_with("their appearance isn't editable yet")),
             );
@@ -294,6 +294,7 @@ pub fn encode_layout(
             editing_notes.extend(warnings);
             return None;
         }
+        typography::distribute_imported_threads(&mut doc);
         Some((doc, warnings))
     });
     let editable_ai = imported.is_some();

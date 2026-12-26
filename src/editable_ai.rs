@@ -1,4 +1,4 @@
-//! Transfer appearance through the editing-data codecs shared with VectorCraft.
+//! Transfer appearance and threaded text through the editing-data codecs shared with VectorCraft.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use std::{collections::HashSet, io::Read, sync::Arc};
@@ -7,7 +7,10 @@ use vectorcraft_doc::{AppearanceItem, Document, Node, NodeKind, StrokeAlign};
 
 use crate::{LIMIT, Result, native::Snapshot};
 
-pub(crate) fn has_appearance(doc: &Document) -> bool {
+pub(crate) fn needs_editable_ai(doc: &Document) -> bool {
+    if doc.text_threads.iter().any(|thread| thread.len() > 1) {
+        return true;
+    }
     let globals: HashSet<_> = doc
         .swatches_iter()
         .filter(|swatch| swatch.global)
@@ -32,7 +35,11 @@ pub(crate) fn has_appearance(doc: &Document) -> bool {
         }
         found = multiple_paints(node)
             || advanced_rows(node)
-            || node.appearance.items.iter().any(|item| linked(item.paint()))
+            || node
+                .appearance
+                .items
+                .iter()
+                .any(|item| linked(item.paint()))
             || matches!(&node.kind, NodeKind::Text(text)
                 if text.runs.iter().any(|run| linked(&run.style.fill) || linked(&run.style.stroke)));
     });

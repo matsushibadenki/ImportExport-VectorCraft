@@ -38,9 +38,11 @@
         rgb:[red,green,blue], underline:!!underline, strikethrough:!!strikethrough};
     }) : [];
     const paragraphs = paragraphList ? paragraphList.split('|').map(row => {
-      const [justify, ...values] = row.split(',');
-      const [leftIndent, rightIndent, firstLineIndent, spaceBefore, spaceAfter, hyphenate] = values.map(Number);
-      return {justify, leftIndent, rightIndent, firstLineIndent, spaceBefore, spaceAfter, hyphenate:!!hyphenate};
+      const [justify, left, right, first, before, after, hyphenate, kinsoku, kinsokuType, burasagari, bunriKinshi] = row.split(',');
+      return {justify, leftIndent:Number(left), rightIndent:Number(right), firstLineIndent:Number(first),
+        spaceBefore:Number(before), spaceAfter:Number(after), hyphenate:!!+hyphenate,
+        kinsoku:kinsoku || undefined, kinsokuType:kinsokuType || undefined, burasagari:burasagari || undefined,
+        bunriKinshi:bunriKinshi === '1' ? true : bunriKinshi === '0' ? false : undefined};
     }) : [];
     const [rows, columns, rowGutter, columnGutter, flowByRows] = area.split(',').map(Number);
     return {runs, paragraphs, area:area ? {rows, columns, rowGutter, columnGutter, flowByRows:!!flowByRows} : null};

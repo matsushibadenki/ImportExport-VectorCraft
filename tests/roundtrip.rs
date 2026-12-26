@@ -345,6 +345,154 @@ fn a_single_variable_stroke_and_solid_row_effects_survive_native_interchange() {
 }
 
 #[test]
+fn area_text_layout_preserves_japanese_line_breaking_settings() {
+    use vectorcraft_illustrator::{encode_layout, layout::Layout};
+
+    let tmp = tempdir().unwrap();
+    let svg = tmp.path().join("text.svg");
+    let file = tmp.path().join("text.vectorcraft");
+    let display = tmp.path().join("display.svg");
+    fs::write(
+        &svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><text id="Paragraph" x="20" y="35" font-size="12">「禁則」、文の続き。</text></svg>"#,
+    )
+    .unwrap();
+    let paragraph = serde_json::json!({
+        "justify":"LEFT", "leftIndent":0, "rightIndent":0, "firstLineIndent":0,
+        "spaceBefore":0, "spaceAfter":0, "hyphenate":false,
+        "kinsoku":"soft", "kinsokuType":"pushOutFirst", "burasagari":"forced", "bunriKinshi":true,
+    });
+    let layout: Layout = serde_json::from_value(serde_json::json!({
+        "boards":[],
+        "frames":[{
+            "name":"Paragraph", "text":"「禁則」、文の続き。", "vertical":false, "rect":[20,20,100,60],
+            "typography":{
+                "runs":[{
+                    "text":"「禁則」、文の続き。", "postscript":"ArialMT", "family":"Arial", "style":"Regular",
+                    "size":12, "leading":14, "tracking":0, "baselineShift":0,
+                    "hScale":100, "vScale":100, "rotation":0, "rgb":[0,0,0],
+                    "underline":false, "strikethrough":false,
+                }],
+                "paragraphs":[paragraph],
+            },
+        }],
+    }))
+    .unwrap();
+    encode_layout(&svg, &file, layout, false, None).unwrap();
+    let opened = decode(&file, &display, false).unwrap();
+    let frame = opened
+        .layout
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "Paragraph")
+        .unwrap();
+    for option in ["kinsoku", "kinsokuType", "burasagari", "bunriKinshi"] {
+        assert_eq!(
+            frame["paragraphs"][0][option], paragraph[option],
+            "{option}"
+        );
+    }
+}
+
+#[test]
+fn area_text_keeps_thread_order_without_a_snapshot() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use craft_geom::{Point, Rect, shapes};
+    use vectorcraft_doc::{CharStyle, Document, Node, NodeKind, TextKind, TextObject};
+    use vectorcraft_illustrator::{decode_with_template, encode_layout, layout::Layout};
+
+    let tmp = tempdir().unwrap();
+    let svg = tmp.path().join("source.svg");
+    let editing = tmp.path().join("editing.svg");
+    let file = tmp.path().join("story.vectorcraft");
+    let display = tmp.path().join("display.svg");
+    let template = tmp.path().join("story.ait");
+    fs::write(&svg, SVG).unwrap();
+    let mut doc = Document::new(320., 200.);
+    let layer = doc.layers[0].id;
+    let story = "One story that flows from the first frame into the second frame.";
+    let mut frames = Vec::new();
+    // Insert in reverse story order. Stacking order and text flow are independent.
+    for (name, content, left) in [("Second", "", 140.), ("First", story, 20.)] {
+        let style = CharStyle {
+            size: 12.,
+            ..CharStyle::default()
+        };
+        let mut text = TextObject::point(Point::ZERO, content, style);
+        text.kind = TextKind::Area {
+            frame: shapes::rectangle(Rect::new(left, 20., left + 90., 52.)),
+        };
+        let mut node = Node::new(doc.alloc_id(), NodeKind::Text(Box::new(text)));
+        node.name = Some(name.into());
+        frames.push(node.id);
+        doc.insert(Some(layer), usize::MAX, node).unwrap();
+    }
+    frames.reverse();
+    doc.text_threads.push(frames);
+    let program = vectorcraft_eps::export_ai_editing(&doc, &Default::default()).unwrap();
+    fs::write(
+        &editing,
+        format!(
+            "<i:aipgf i:pgfEncoding=\"base64\" i:pgfVersion=\"24\"><![CDATA[{}]]></i:aipgf>",
+            STANDARD.encode(program.program),
+        ),
+    )
+    .unwrap();
+    let layout: Layout = serde_json::from_value(serde_json::json!({
+        "boards": [{"name": "Page", "rect": [0, 0, 320, 200]}],
+        "discard_illustrator_snapshot": true,
+    }))
+    .unwrap();
+    let report = encode_layout(&svg, &file, layout, false, Some(&editing)).unwrap();
+    assert!(
+        report.editable_ai && !report.native,
+        "{:?}",
+        report.warnings
+    );
+    let mut saved = vc::load(&fs::read(&file).unwrap()).unwrap();
+    let thread = &saved.text_threads[0];
+    assert_eq!(saved.story_text(thread[0]), story);
+    let second = thread[1];
+    let NodeKind::Text(text) = &saved.node(second).unwrap().kind else {
+        panic!("expected editable continuation")
+    };
+    assert!(!text.plain_text().is_empty());
+    let NodeKind::Text(text) = &mut saved.node_mut(second).unwrap().kind else {
+        unreachable!()
+    };
+    text.runs.last_mut().unwrap().text.push_str(" Edited.");
+    fs::write(&file, vc::save_file(&saved)).unwrap();
+
+    let report = decode_with_template(&file, &display, false, false, Some(&template)).unwrap();
+    assert!(
+        report.editable_ai && !report.native,
+        "{:?}",
+        report.warnings
+    );
+    let program = vectorcraft_pdf::illustrator_data(&fs::read(&template).unwrap(), None).unwrap();
+    let (restored, notes) = vectorcraft_eps::ai_alone(&program).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let [thread] = restored.text_threads.as_slice() else {
+        panic!("expected one story")
+    };
+    let nodes: Vec<_> = thread
+        .iter()
+        .map(|id| restored.node(*id).unwrap())
+        .collect();
+    let names: Vec<_> = nodes.iter().map(|node| node.name.as_deref()).collect();
+    assert_eq!(names, [Some("First"), Some("Second")]);
+    let NodeKind::Text(text) = &nodes[0].kind else {
+        panic!("expected editable text")
+    };
+    assert_eq!(text.plain_text(), format!("{story} Edited."));
+
+    let outlines = decode_with_template(&file, &display, true, false, Some(&template)).unwrap();
+    assert!(!outlines.editable_ai);
+    assert!(!fs::read_to_string(&display).unwrap().contains("<text"));
+}
+
+#[test]
 fn recorded_pen_channels_survive_in_an_editable_template_path() {
     use std::fmt::Write as _;
     use std::sync::Arc;

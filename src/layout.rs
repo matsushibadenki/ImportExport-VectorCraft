@@ -391,7 +391,9 @@ pub fn mark(doc: &mut Document, outlines: bool) -> serde_json::Value {
                 let paragraphs: Vec<_> = t.paragraph_styles().iter().map(|p| json!({
                     "justify":p.justify,"leftIndent":p.left_indent,"rightIndent":p.right_indent,
                     "firstLineIndent":p.first_line_indent,"spaceBefore":p.space_before,
-                    "spaceAfter":p.space_after,"hyphenate":p.hyphenate
+                    "spaceAfter":p.space_after,"hyphenate":p.hyphenate,
+                    "kinsoku":p.kinsoku_set.is_none().then_some(p.kinsoku),
+                    "kinsokuType":p.kinsoku_type,"burasagari":p.burasagari,"bunriKinshi":p.bunri_kinshi,
                 })).collect();
                 items.push(
                     json!({"key":key,"name":name,"rect":rect,"anchor":[x-origin.0,y-origin.1],

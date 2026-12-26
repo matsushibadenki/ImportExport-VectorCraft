@@ -1,6 +1,10 @@
 use serde::Deserialize;
 use vectorcraft_color::{Color, Paint};
-use vectorcraft_doc::{CharStyle, Justify, ParaStyle, TextFlow, TextKind, TextObject, TextRun};
+use vectorcraft_doc::{
+    Burasagari, CharStyle, Document, Justify, Kinsoku, KinsokuShoriType, NodeKind, ParaStyle,
+    TextFlow, TextKind, TextObject, TextRun,
+};
+use vectorcraft_text::{FontDb, thread};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +43,10 @@ struct Paragraph {
     space_before: f64,
     space_after: f64,
     hyphenate: bool,
+    kinsoku: Option<Kinsoku>,
+    kinsoku_type: Option<KinsokuShoriType>,
+    burasagari: Option<Burasagari>,
+    bunri_kinshi: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +100,10 @@ impl Paragraph {
         para.space_before = self.space_before;
         para.space_after = self.space_after;
         para.hyphenate = self.hyphenate;
+        para.kinsoku = self.kinsoku.unwrap_or(para.kinsoku);
+        para.kinsoku_type = self.kinsoku_type.unwrap_or(para.kinsoku_type);
+        para.burasagari = self.burasagari.unwrap_or(para.burasagari);
+        para.bunri_kinshi = self.bunri_kinshi.unwrap_or(para.bunri_kinshi);
     }
 }
 
@@ -139,5 +151,53 @@ impl Typography {
             };
         }
         true
+    }
+}
+
+/// The Illustrator reader puts the whole story in its first frame. VectorCraft
+/// stores a slice per frame, which its renderer and SVG export lay out separately.
+pub(crate) fn distribute_imported_threads(doc: &mut Document) {
+    if doc.text_threads.is_empty() {
+        return;
+    }
+    let paths = doc.index_paths(doc.text_threads.iter().flatten().copied());
+    let fonts = FontDb::global();
+    let composite_fonts = doc.composite_fonts.clone();
+    let _composite = fonts.lend_document_composite_fonts(&composite_fonts);
+
+    for ids in doc.text_threads.clone() {
+        let frames: Vec<_> = ids
+            .iter()
+            .filter_map(|id| match &doc.node_at(paths.get(id)?)?.kind {
+                NodeKind::Text(text) => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect();
+        if frames.len() != ids.len() || frames.len() < 2 {
+            continue;
+        }
+        let runs = thread::story(&frames);
+        let paragraphs = if frames[1..]
+            .iter()
+            .all(|text| text.runs.iter().all(|run| run.text.is_empty()))
+        {
+            frames[0].paragraph_styles()
+        } else {
+            thread::story_paras(&frames, &[])
+        };
+        let slices = thread::distribute(fonts, &frames, &runs, &paragraphs);
+        for (id, slice) in ids.into_iter().zip(slices) {
+            let Some(NodeKind::Text(text)) = doc.node_mut_at(&paths[&id]).map(|n| &mut n.kind)
+            else {
+                continue;
+            };
+            text.set_list_counts(slice.list_counts());
+            text.runs = slice.runs;
+            text.set_paragraph_styles(slice.paras);
+            text.first_para_continues = slice.continues;
+            text.cached_bounds = None;
+            text.cached_baselines.clear();
+            text.cached_ink = None;
+        }
     }
 }

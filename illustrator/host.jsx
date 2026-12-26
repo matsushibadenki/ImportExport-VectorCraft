@@ -63,6 +63,26 @@ var VectorCraftAI = (function () {
         }
     }
 
+    var kinsokuSets = {none: "", hard: "Hard", soft: "Soft"};
+    var kinsokuOrders = {pushInFirst: "PUSHIN", pushOutFirst: "PUSHOUTFIRST", pushOutOnly: "PUSHOUTONLY"};
+    var burasagariTypes = {none: "None", standard: "Standard", forced: "Forced"};
+
+    function paragraphSetting(options, value) {
+        for (var key in options) {
+            if (options[key] === value) return key;
+        }
+        return "";
+    }
+
+    function paragraphAttribute(attributes, name, fallback) {
+        try {
+            var value = attributes[name];
+            return value === undefined ? fallback : value;
+        } catch (unset) {
+            return fallback;
+        }
+    }
+
     function textStyleData(frame, isArea) {
         var content = frame.contents;
         var runs = [], paragraphs = [];
@@ -89,8 +109,16 @@ var VectorCraftAI = (function () {
         for (var i = 0; i < frame.paragraphs.length; i++) {
             if (i >= 4000) return "";
             var p = frame.paragraphs[i].paragraphAttributes;
-            paragraphs.push([String(p.justification).split(".").pop(), p.leftIndent, p.rightIndent,
-                p.firstLineIndent, p.spaceBefore, p.spaceAfter, +p.hyphenation].join(","));
+            var data = [String(p.justification).split(".").pop(), p.leftIndent, p.rightIndent,
+                p.firstLineIndent, p.spaceBefore, p.spaceAfter, +p.hyphenation];
+            if (isArea) {
+                var bunri = paragraphAttribute(p, "bunriKinshi", "");
+                data.push(paragraphSetting(kinsokuSets, paragraphAttribute(p, "kinsoku", "")),
+                    paragraphSetting(kinsokuOrders, String(paragraphAttribute(p, "kinsokuOrder", "")).split(".").pop()),
+                    paragraphSetting(burasagariTypes, String(paragraphAttribute(p, "burasagariType", "")).split(".").pop()),
+                    typeof bunri === "boolean" ? +bunri : "");
+            }
+            paragraphs.push(data.join(","));
         }
         var area = isArea ? [frame.rowCount, frame.columnCount, frame.rowGutter,
             frame.columnGutter, +frame.flowLinksHorizontally].join(",") : "";
@@ -278,6 +306,10 @@ var VectorCraftAI = (function () {
             target.spaceBefore = p.spaceBefore;
             target.spaceAfter = p.spaceAfter;
             target.hyphenation = p.hyphenate;
+            if (kinsokuSets.hasOwnProperty(p.kinsoku)) target.kinsoku = kinsokuSets[p.kinsoku];
+            if (kinsokuOrders.hasOwnProperty(p.kinsokuType)) target.kinsokuOrder = KinsokuOrderEnum[kinsokuOrders[p.kinsokuType]];
+            if (burasagariTypes.hasOwnProperty(p.burasagari)) target.burasagariType = BurasagariTypeEnum[burasagariTypes[p.burasagari]];
+            if (typeof p.bunriKinshi === "boolean") target.bunriKinshi = p.bunriKinshi;
         }
     }
 
